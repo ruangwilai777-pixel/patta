@@ -1875,6 +1875,428 @@
 
               setInterval(syncAdminEntryPoints, 900);
           })();
+
+          // === Driver System Manager (Clear Local Cache & Old Server Images) ===
+          (function() {
+              const SUPABASE_URL = 'https://sofybjtkbjzxlunzysyg.supabase.co';
+              const SUPABASE_ANON_KEY = 'eyJhbGciOiJIUzI1NiIsInR5cCI6IkpXVCJ9.eyJpc3MiOiJzdXBhYmFzZSIsInJlZiI6InNvZnlianRrYmp6eGx1bnp5c3lnIiwicm9sZSI6ImFub24iLCJpYXQiOjE3Njc0NDk4NzEsImV4cCI6MjA4MzAyNTg3MX0.fQMLMUFppzIlCCum29RFKGakM9r96kdlYhl1V2oGZfk';
+              const drvState = {
+                  isOpen: false,
+                  monthsOld: 2,
+                  scanning: false,
+                  cleaning: false,
+                  oldTargets: [],
+                  msg: '',
+                  msgType: ''
+              };
+
+              function escHtml(str) {
+                  return String(str == null ? '' : str)
+                      .replace(/&/g, '&amp;')
+                      .replace(/</g, '&lt;')
+                      .replace(/>/g, '&gt;')
+                      .replace(/"/g, '&quot;')
+                      .replace(/'/g, '&#39;');
+              }
+
+              function ensureDriverSysStyles() {
+                  if (document.getElementById('drv-sys-styles')) return;
+                  const s = document.createElement('style');
+                  s.id = 'drv-sys-styles';
+                  s.textContent = `
+                      .drv-sys-overlay {
+                          position: fixed;
+                          inset: 0;
+                          background: rgba(15, 23, 42, 0.55);
+                          backdrop-filter: blur(4px);
+                          z-index: 10050;
+                          display: flex;
+                          align-items: center;
+                          justify-content: center;
+                          padding: 14px;
+                          box-sizing: border-box;
+                      }
+                      .drv-sys-modal {
+                          background: #ffffff;
+                          width: 100%;
+                          max-width: 460px;
+                          max-height: 90vh;
+                          border-radius: 20px;
+                          box-shadow: 0 24px 48px rgba(15, 23, 42, 0.28);
+                          overflow: hidden;
+                          display: flex;
+                          flex-direction: column;
+                          color: #0f172a;
+                          font-family: inherit;
+                      }
+                      .drv-sys-head {
+                          padding: 15px 18px;
+                          background: #f8fafc;
+                          border-bottom: 1px solid #e2e8f0;
+                          display: flex;
+                          align-items: center;
+                          justify-content: space-between;
+                          gap: 10px;
+                      }
+                      .drv-sys-body {
+                          padding: 16px 18px;
+                          overflow-y: auto;
+                          display: flex;
+                          flex-direction: column;
+                          gap: 14px;
+                      }
+                      .drv-sys-card {
+                          background: #f8fafc;
+                          border: 1px solid #e2e8f0;
+                          border-radius: 14px;
+                          padding: 14px;
+                          display: flex;
+                          flex-direction: column;
+                          gap: 10px;
+                      }
+                      .drv-sys-btn {
+                          width: 100%;
+                          padding: 11px 14px;
+                          border-radius: 11px;
+                          border: none;
+                          font-size: 0.86rem;
+                          font-weight: 800;
+                          cursor: pointer;
+                          display: flex;
+                          align-items: center;
+                          justify-content: center;
+                          gap: 6px;
+                      }
+                      .drv-sys-btn:disabled { opacity: 0.5; cursor: not-allowed; }
+                      #drv-err-sys-pill {
+                          position: fixed;
+                          bottom: 92px;
+                          left: 50%;
+                          transform: translateX(-50%);
+                          z-index: 10040;
+                          background: #0f172a;
+                          color: #fff;
+                          border: 1px solid #334155;
+                          border-radius: 999px;
+                          padding: 8px 16px;
+                          font-size: 0.8rem;
+                          font-weight: 800;
+                          box-shadow: 0 8px 24px rgba(15, 23, 42, 0.25);
+                          cursor: pointer;
+                          white-space: nowrap;
+                      }
+                  `;
+                  document.head.appendChild(s);
+              }
+
+              async function sbRest(path, options = {}) {
+                  const res = await fetch(`${SUPABASE_URL}/rest/v1/${path}`, {
+                      ...options,
+                      headers: {
+                          'apikey': SUPABASE_ANON_KEY,
+                          'Authorization': `Bearer ${SUPABASE_ANON_KEY}`,
+                          'Content-Type': 'application/json',
+                          ...(options.headers || {})
+                      }
+                  });
+                  if (!res.ok) {
+                      const errText = await res.text().catch(() => '');
+                      throw new Error(errText || `HTTP ${res.status}`);
+                  }
+                  const txt = await res.text();
+                  return txt ? JSON.parse(txt) : null;
+              }
+
+              function getCutoffDateStr(monthsBack) {
+                  const now = new Date();
+                  const d = new Date(now.getFullYear(), now.getMonth() - monthsBack, now.getDate());
+                  const pad = (n) => String(n).padStart(2, '0');
+                  return `${d.getFullYear()}-${pad(d.getMonth() + 1)}-${pad(d.getDate())}`;
+              }
+
+              function getLocalStorageStats() {
+                  let totalBytes = 0;
+                  let cachedTripsCount = 0;
+                  try {
+                      for (let i = 0; i < localStorage.length; i++) {
+                          const k = localStorage.key(i);
+                          const v = localStorage.getItem(k) || '';
+                          totalBytes += (k.length + v.length) * 2;
+                      }
+                      const rawTrips = localStorage.getItem('trips');
+                      if (rawTrips) {
+                          const parsed = JSON.parse(rawTrips);
+                          if (Array.isArray(parsed)) cachedTripsCount = parsed.length;
+                      }
+                  } catch (e) {
+                      console.warn('Storage stat error:', e);
+                  }
+                  return {
+                      kb: Math.round(totalBytes / 1024),
+                      cachedTripsCount
+                  };
+              }
+
+              function extractStoragePath(url, bucket) {
+                  if (!url) return null;
+                  const marker = `/object/public/${bucket}/`;
+                  const idx = url.indexOf(marker);
+                  if (idx !== -1) {
+                      return decodeURIComponent(url.slice(idx + marker.length).split('?')[0]);
+                  }
+                  const lastSeg = String(url).split('/').pop();
+                  return lastSeg ? decodeURIComponent(lastSeg.split('?')[0]) : null;
+              }
+
+              async function scanOldImageTrips() {
+                  drvState.scanning = true;
+                  drvState.msg = '';
+                  renderDriverSysModal();
+                  try {
+                      const limitStr = getCutoffDateStr(drvState.monthsOld);
+                      const rows = await sbRest(`trips?select=id,date,fuel_bill_url,maintenance_bill_url,basket_bill_url&date=lt.${limitStr}&or=(fuel_bill_url.not.is.null,maintenance_bill_url.not.is.null,basket_bill_url.not.is.null)&limit=500`);
+                      drvState.oldTargets = Array.isArray(rows) ? rows : [];
+                  } catch (err) {
+                      drvState.oldTargets = [];
+                      drvState.msg = 'ตรวจสอบไฟล์เก่าไม่สำเร็จ: ' + (err.message || err);
+                      drvState.msgType = 'error';
+                  } finally {
+                      drvState.scanning = false;
+                      renderDriverSysModal();
+                  }
+              }
+
+              async function clearOldServerImages() {
+                  if (drvState.oldTargets.length === 0) return;
+                  if (!window.confirm(`ยืนยันล้างรูปภาพเก่ากว่า ${drvState.monthsOld} เดือน จำนวน ${drvState.oldTargets.length} รายการ?\n(ข้อมูลตัวเลขค่าเที่ยว ค่าน้ำมัน และประวัติวิ่งงานทั้งหมดจะยังอยู่ครบ)`)) return;
+
+                  drvState.cleaning = true;
+                  drvState.msg = '';
+                  renderDriverSysModal();
+                  try {
+                      const buckets = [
+                          ['fuel_bills', 'fuel_bill_url'],
+                          ['maintenance_bills', 'maintenance_bill_url'],
+                          ['basket_bills', 'basket_bill_url']
+                      ];
+
+                      for (const [bucket, field] of buckets) {
+                          const paths = [];
+                          drvState.oldTargets.forEach(t => {
+                              const p = extractStoragePath(t[field], bucket);
+                              if (p) {
+                                  paths.push(p);
+                              }
+                          });
+                          if (paths.length > 0) {
+                              for (let i = 0; i < paths.length; i += 100) {
+                                  const chunk = paths.slice(i, i + 100);
+                                  await fetch(`${SUPABASE_URL}/storage/v1/object/${bucket}`, {
+                                      method: 'DELETE',
+                                      headers: {
+                                          'apikey': SUPABASE_ANON_KEY,
+                                          'Authorization': `Bearer ${SUPABASE_ANON_KEY}`,
+                                          'Content-Type': 'application/json'
+                                      },
+                                      body: JSON.stringify({ prefixes: chunk })
+                                  });
+                              }
+                          }
+                      }
+
+                      const ids = drvState.oldTargets.map(t => t.id);
+                      for (let i = 0; i < ids.length; i += 100) {
+                          const idList = ids.slice(i, i + 100).map(id => encodeURIComponent(String(id))).join(',');
+                          await sbRest(`trips?id=in.(${idList})`, {
+                              method: 'PATCH',
+                              headers: { 'Prefer': 'return=minimal' },
+                              body: JSON.stringify({
+                                  fuel_bill_url: null,
+                                  maintenance_bill_url: null,
+                                  basket_bill_url: null
+                              })
+                          });
+                      }
+
+                      const clearedCount = ids.length;
+                      await scanOldImageTrips();
+                      drvState.msg = `✅ ล้างรูปภาพเก่าเรียบร้อยแล้ว ${clearedCount} รายการ (ข้อมูลยอดเงินอยู่ครบปกติ)`;
+                      drvState.msgType = 'success';
+                  } catch (err) {
+                      drvState.msg = '❌ ล้างรูปภาพไม่สำเร็จ: ' + (err.message || err);
+                      drvState.msgType = 'error';
+                  } finally {
+                      drvState.cleaning = false;
+                      renderDriverSysModal();
+                  }
+              }
+
+              async function clearDeviceCacheAndReload() {
+                  if (!window.confirm('ล้างแคชชั่วคราวในเครื่องและโหลดหน้าเว็บใหม่?\n(ชื่อคนขับและทะเบียนรถของคุณจะยังคงจำไว้เหมือนเดิม)')) return;
+                  try {
+                      ['trips', 'drivers_list', 'lastImageCleanup', 'lastImageCleanup_v2'].forEach(k => {
+                          localStorage.removeItem(k);
+                      });
+                      if (window.caches && typeof window.caches.keys === 'function') {
+                          const names = await window.caches.keys();
+                          await Promise.all(names.map(n => window.caches.delete(n)));
+                      }
+                  } catch (e) {
+                      console.warn('Cache cleanup error:', e);
+                  }
+                  window.location.reload();
+              }
+
+              function openDriverSysModal() {
+                  drvState.isOpen = true;
+                  drvState.msg = '';
+                  renderDriverSysModal();
+                  scanOldImageTrips();
+              }
+
+              function closeDriverSysModal() {
+                  drvState.isOpen = false;
+                  renderDriverSysModal();
+              }
+
+              function renderDriverSysModal() {
+                  ensureDriverSysStyles();
+                  let overlay = document.getElementById('drv-sys-overlay');
+                  if (!drvState.isOpen) {
+                      if (overlay) overlay.remove();
+                      return;
+                  }
+                  if (!overlay) {
+                      overlay = document.createElement('div');
+                      overlay.id = 'drv-sys-overlay';
+                      overlay.className = 'drv-sys-overlay';
+                      overlay.addEventListener('click', (e) => {
+                          if (e.target === overlay && !drvState.cleaning) closeDriverSysModal();
+                      });
+                      document.body.appendChild(overlay);
+                  }
+
+                  const stats = getLocalStorageStats();
+                  const oldCount = drvState.oldTargets.length;
+
+                  overlay.innerHTML = `
+                      <div class="drv-sys-modal" role="dialog" aria-modal="true">
+                          <div class="drv-sys-head">
+                              <div>
+                                  <div style="font-size:1rem;font-weight:900;color:#0f172a;">⚙️ จัดการระบบ & เคลียร์พื้นที่</div>
+                                  <div style="font-size:0.74rem;color:#64748b;font-weight:700;">แก้ปัญหาบันทึกไม่ได้ พื้นที่เต็ม หรือรูปภาพค้าง</div>
+                              </div>
+                              <button type="button" id="drv-sys-close" style="border:none;background:#e2e8f0;color:#334155;width:30px;height:30px;border-radius:8px;font-weight:900;cursor:pointer;">✕</button>
+                          </div>
+
+                          <div class="drv-sys-body">
+                              ${drvState.msg ? `
+                                  <div style="padding:10px 12px;border-radius:10px;font-size:0.8rem;font-weight:800;background:${drvState.msgType === 'error' ? '#fef2f2' : '#ecfdf5'};color:${drvState.msgType === 'error' ? '#b91c1c' : '#047857'};border:1px solid ${drvState.msgType === 'error' ? '#fecaca' : '#a7f3d0'};">${escHtml(drvState.msg)}</div>
+                              ` : ''}
+
+                              <div class="drv-sys-card">
+                                  <div style="display:flex;justify-content:space-between;align-items:center;">
+                                      <span style="font-size:0.86rem;font-weight:900;color:#0f172a;">1. แคชข้อมูลในเครื่อง</span>
+                                      <span style="font-size:0.74rem;font-weight:800;color:#475569;">ใช้ไป ~${stats.kb} KB (${stats.cachedTripsCount} เที่ยว)</span>
+                                  </div>
+                                  <p style="margin:0;font-size:0.76rem;color:#475569;line-height:1.45;">
+                                      หากกดบันทึกแล้วค้าง หรือขึ้นแจ้งเตือนพื้นที่ในเครื่องเต็ม ให้กดล้างแคชแล้วระบบจะดึงข้อมูลล่าสุดจากเซิร์ฟเวอร์ใหม่ (ไม่ลบชื่อคนขับ)
+                                  </p>
+                                  <button type="button" id="drv-clear-cache-btn" class="drv-sys-btn" style="background:#0f172a;color:#fff;">
+                                      🔄 ล้างแคชในเครื่อง & รีเฟรชหน้า
+                                  </button>
+                              </div>
+
+                              <div class="drv-sys-card">
+                                  <div style="display:flex;justify-content:space-between;align-items:center;gap:8px;flex-wrap:wrap;">
+                                      <span style="font-size:0.86rem;font-weight:900;color:#0f172a;">2. ล้างรูปภาพใบงานเก่าบนเซิร์ฟเวอร์</span>
+                                      <select id="drv-months-sel" style="border:1px solid #cbd5e1;border-radius:8px;padding:4px 8px;font-size:0.76rem;font-weight:700;background:#fff;color:#0f172a;">
+                                          <option value="2" ${drvState.monthsOld === 2 ? 'selected' : ''}>เก่าเกิน 2 เดือน (แนะนำ)</option>
+                                          <option value="1" ${drvState.monthsOld === 1 ? 'selected' : ''}>เก่าเกิน 1 เดือน</option>
+                                      </select>
+                                  </div>
+                                  <p style="margin:0;font-size:0.76rem;color:#475569;line-height:1.45;">
+                                      หากแนบรูปบิลไม่ได้เพราะพื้นที่เซิร์ฟเวอร์เต็ม สามารถลบรูปบิลเก่าทิ้งได้ <strong>ข้อมูลตัวเลข รายได้ และประวัติการวิ่งจะยังอยู่ครบทั้งหมด</strong>
+                                  </p>
+                                  <div style="font-size:0.78rem;font-weight:800;color:${oldCount > 0 ? '#b45309' : '#059669'};background:#fff;border:1px solid #e2e8f0;padding:8px 10px;border-radius:8px;">
+                                      ${drvState.scanning
+                                          ? '⏳ กำลังสแกนหารูปภาพเก่า...'
+                                          : (oldCount > 0 ? `📦 พบรายการที่มีรูปเก่าเกิน ${drvState.monthsOld} เดือน: ${oldCount} เที่ยว` : `✅ ไม่พบรูปภาพเก่าเกิน ${drvState.monthsOld} เดือนค้างอยู่`)
+                                      }
+                                  </div>
+                                  <button type="button" id="drv-clear-img-btn" class="drv-sys-btn" style="background:#dc2626;color:#fff;" ${drvState.scanning || drvState.cleaning || oldCount === 0 ? 'disabled' : ''}>
+                                      ${drvState.cleaning ? 'กำลังลบรูปเก่า...' : `🗑️ ล้างรูปภาพเก่า (${oldCount} รายการ)`}
+                                  </button>
+                              </div>
+                          </div>
+                      </div>
+                  `;
+
+                  document.getElementById('drv-sys-close').onclick = closeDriverSysModal;
+                  document.getElementById('drv-clear-cache-btn').onclick = clearDeviceCacheAndReload;
+                  document.getElementById('drv-months-sel').onchange = (e) => {
+                      drvState.monthsOld = parseInt(e.target.value, 10) || 2;
+                      scanOldImageTrips();
+                  };
+                  document.getElementById('drv-clear-img-btn').onclick = clearOldServerImages;
+              }
+
+              function syncDriverSystemEntry() {
+                  if (window.location.hash.includes('admin')) {
+                      const errPill = document.getElementById('drv-err-sys-pill');
+                      if (errPill) errPill.remove();
+                      return;
+                  }
+                  ensureDriverSysStyles();
+
+                  // 1. Inject "จัดการระบบ" row inside Driver's "ศูนย์ควบคุมและตั้งค่า" menu card
+                  const profileHeading = Array.from(document.querySelectorAll('#root h2')).find(h => h.textContent.trim() === 'ศูนย์ควบคุมและตั้งค่า');
+                  if (profileHeading) {
+                      const helpSub = Array.from(document.querySelectorAll('#root div')).find(d => d.children.length === 0 && d.textContent.trim() === 'แจ้งปัญหาการใช้งาน');
+                      if (helpSub) {
+                          const helpRow = helpSub.parentNode && helpSub.parentNode.parentNode;
+                          const menuCard = helpRow && helpRow.parentNode;
+                          if (menuCard && !menuCard.querySelector('#drv-sys-menu-row')) {
+                              helpRow.style.borderBottom = '1px solid #f1f5f9';
+                              helpRow.style.cursor = 'pointer';
+                              helpRow.onclick = openDriverSysModal;
+
+                              const row = document.createElement('div');
+                              row.id = 'drv-sys-menu-row';
+                              row.style.cssText = 'padding:1rem;display:flex;align-items:center;gap:15px;cursor:pointer;';
+                              row.innerHTML = `
+                                  <div style="width:36px;height:36px;background:#f1f5f9;border-radius:10px;display:flex;align-items:center;justify-content:center;color:#0f172a;font-size:18px;">⚙️</div>
+                                  <div style="flex:1;">
+                                      <div style="font-size:0.7rem;color:#64748b;font-weight:700;">จัดการระบบ</div>
+                                      <div style="font-size:0.9rem;color:#0f172a;font-weight:900;">ล้างรูปเก่า / เคลียร์พื้นที่เมื่อลงงานไม่ได้</div>
+                                  </div>
+                                  <div style="color:#94a3b8;font-weight:900;font-size:1rem;">›</div>
+                              `;
+                              row.onclick = openDriverSysModal;
+                              menuCard.appendChild(row);
+                          }
+                      }
+                  }
+
+                  // 2. If an error toast appears while saving/uploading, offer a 1-tap shortcut to clear space
+                  const errToast = document.querySelector('.notification-toast.error');
+                  let errPill = document.getElementById('drv-err-sys-pill');
+                  if (errToast && !drvState.isOpen) {
+                      if (!errPill) {
+                          errPill = document.createElement('button');
+                          errPill.id = 'drv-err-sys-pill';
+                          errPill.type = 'button';
+                          errPill.textContent = '⚙️ ลงไม่ได้ / ข้อมูลเต็ม? กดเคลียร์พื้นที่ตรงนี้';
+                          errPill.onclick = openDriverSysModal;
+                          document.body.appendChild(errPill);
+                      }
+                  } else if (!errToast && errPill) {
+                      errPill.remove();
+                  }
+              }
+
+              setInterval(syncDriverSystemEntry, 700);
+          })();
       });
     </script>
     
