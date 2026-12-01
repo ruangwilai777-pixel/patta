@@ -2306,13 +2306,18 @@
               const MONTHS_TH = ['มกราคม', 'กุมภาพันธ์', 'มีนาคม', 'เมษายน', 'พฤษภาคม', 'มิถุนายน', 'กรกฎาคม', 'สิงหาคม', 'กันยายน', 'ตุลาคม', 'พฤศจิกายน', 'ธันวาคม'];
               const SEEN_KEY = 'patta_admin_seen_trip_ids';
               const DISMISS_DRV_KEY = 'patta_drv_remind_dismissed_date';
+              const OFF_DATES_PREFIX = 'patta_drv_off_dates_';
+              const MONTHS_SHORT = ['ม.ค.', 'ก.พ.', 'มี.ค.', 'เม.ย.', 'พ.ค.', 'มิ.ย.', 'ก.ค.', 'ส.ค.', 'ก.ย.', 'ต.ค.', 'พ.ย.', 'ธ.ค.'];
+              const DAYS_TH = ['อา.', 'จ.', 'อ.', 'พ.', 'พฤ.', 'ศ.', 'ส.'];
 
               const nState = {
                   isOpen: false,
                   loading: false,
                   lastFetchAt: 0,
                   todayStr: '',
+                  cycleStartStr: '',
                   todayTrips: [],
+                  cycleTrips: [],
                   drivers: [],
                   knownTripIds: null,
                   unreadNewIds: new Set(),
@@ -2340,10 +2345,51 @@
                   return `${d.getFullYear()}-${pad(d.getMonth() + 1)}-${pad(d.getDate())}`;
               }
 
+              function getCurrentCycleStartStr() {
+                  const now = new Date();
+                  const pad = (n) => String(n).padStart(2, '0');
+                  let y = now.getFullYear();
+                  let m = now.getMonth();
+                  if (now.getDate() < 20) {
+                      m -= 1;
+                      if (m < 0) { m = 11; y -= 1; }
+                  }
+                  return `${y}-${pad(m + 1)}-20`;
+              }
+
               function formatThaiFullDate(dateStr) {
                   const [y, m, d] = String(dateStr).split('-').map(Number);
                   if (!y || !m || !d) return dateStr;
                   return `${d} ${MONTHS_TH[m - 1] || ''} ${y + 543}`;
+              }
+
+              function formatThaiShortWithDay(dateStr) {
+                  const [y, m, d] = String(dateStr).split('-').map(Number);
+                  if (!y || !m || !d) return dateStr;
+                  const dt = new Date(y, m - 1, d);
+                  const dow = DAYS_TH[dt.getDay()] || '';
+                  return `${dow} ${d} ${MONTHS_SHORT[m - 1] || ''} ${String(y + 543).slice(-2)}`;
+              }
+
+              function loadDriverOffDates(driverName) {
+                  try {
+                      if (!driverName) return new Set();
+                      const raw = localStorage.getItem(OFF_DATES_PREFIX + driverName);
+                      if (raw) {
+                          const arr = JSON.parse(raw);
+                          if (Array.isArray(arr)) return new Set(arr.map(String));
+                      }
+                  } catch { /* ignore */ }
+                  return new Set();
+              }
+
+              function saveDriverOffDates(driverName, setObj) {
+                  try {
+                      if (!driverName) return;
+                      const cutoff = nState.cycleStartStr || getCurrentCycleStartStr();
+                      const kept = Array.from(setObj).filter(d => d >= cutoff);
+                      localStorage.setItem(OFF_DATES_PREFIX + driverName, JSON.stringify(kept));
+                  } catch { /* ignore */ }
               }
 
               function loadSeenIds() {
@@ -2525,13 +2571,17 @@
                   nState.loading = true;
                   try {
                       const today = getTodayStr();
+                      const cycleStart = getCurrentCycleStartStr();
                       nState.todayStr = today;
+                      nState.cycleStartStr = cycleStart;
                       const [tripsData, driversData] = await Promise.all([
-                          sbGet(`trips?select=id,date,driver_name,route,price,wage,fuel,maintenance,advance&date=eq.${today}&order=id.desc`),
+                          sbGet(`trips?select=id,date,driver_name,route,price,wage,fuel,maintenance,advance&date=gte.${cycleStart}&date=lte.${today}&order=date.desc,id.desc`),
                           sbGet(`drivers?select=id,name,truck_plate&order=name.asc`).catch(() => [])
                       ]);
 
-                      const cleanTrips = Array.isArray(tripsData) ? tripsData : [];
+                      const allCycleTrips = Array.isArray(tripsData) ? tripsData : [];
+                      const cleanTrips = allCycleTrips.filter(t => t.date === today);
+                      nState.cycleTrips = allCycleTrips;
                       nState.todayTrips = cleanTrips;
                       nState.drivers = Array.isArray(driversData) ? driversData : [];
 
@@ -2612,18 +2662,48 @@
 
               function getDriverStatusSummary() {
                   const driverName = getCurrentDriverNameOnDriverPage();
-                  if (!driverName) return { driverName: '', myTodayTrips: [], isMissing: false, badgeCount: 0 };
-                  const myTodayTrips = nState.todayTrips.filter(t => {
+                  if (!driverName) return { driverName: '', myTodayTrips: [], isMissing: false, pastMissingDates: [], badgeCount: 0 };
+                  const me = driverName.toLowerCase();
+                  const isMine = (t) => {
                       const nm = normalizeName(t.driver_name).toLowerCase();
-                      const me = driverName.toLowerCase();
                       return nm === me || nm.startsWith(me) || me.startsWith(nm);
-                  });
+                  };
+
+                  const myCycleTrips = nState.cycleTrips.filter(isMine);
+                  const myTodayTrips = myCycleTrips.filter(t => t.date === nState.todayStr);
                   const isMissing = myTodayTrips.length === 0;
+
+                  // Find overdue/past missing dates in current billing cycle (between first trip in cycle and yesterday)
+                  const pastMissingDates = [];
+                  const loggedDates = new Set(myCycleTrips.map(t => t.date).filter(Boolean));
+                  if (loggedDates.size > 0 && nState.todayStr && nState.cycleStartStr) {
+                      const sortedDates = Array.from(loggedDates).sort();
+                      const firstCycleDate = sortedDates[0] > nState.cycleStartStr ? sortedDates[0] : nState.cycleStartStr;
+                      const offSet = loadDriverOffDates(driverName);
+
+                      const [sy, sm, sd] = firstCycleDate.split('-').map(Number);
+                      const [ty, tm, td] = nState.todayStr.split('-').map(Number);
+                      if (sy && sm && sd && ty && tm && td) {
+                          const cur = new Date(sy, sm - 1, sd);
+                          const todayDt = new Date(ty, tm - 1, td);
+                          const pad = (n) => String(n).padStart(2, '0');
+                          while (cur < todayDt) {
+                              const dStr = `${cur.getFullYear()}-${pad(cur.getMonth() + 1)}-${pad(cur.getDate())}`;
+                              if (!loggedDates.has(dStr) && !offSet.has(dStr)) {
+                                  pastMissingDates.push(dStr);
+                              }
+                              cur.setDate(cur.getDate() + 1);
+                          }
+                      }
+                  }
+                  pastMissingDates.sort((a, b) => b.localeCompare(a)); // newest missing first
+
                   return {
                       driverName,
                       myTodayTrips,
                       isMissing,
-                      badgeCount: isMissing ? 1 : 0
+                      pastMissingDates,
+                      badgeCount: (isMissing ? 1 : 0) + pastMissingDates.length
                   };
               }
 
@@ -2693,7 +2773,7 @@
                       }
                   } else {
                       // Driver Page
-                      const { driverName, isMissing, badgeCount } = getDriverStatusSummary();
+                      const { driverName, isMissing, pastMissingDates, badgeCount } = getDriverStatusSummary();
                       const headerBox = document.querySelector('#root .dashboard-header-premium');
                       if (headerBox) {
                           const topBtns = Array.from(headerBox.querySelectorAll(':scope > div:first-child button'));
@@ -2706,31 +2786,47 @@
                               }
                           }
 
-                          // Dismissible reminder banner on Driver Home if today's trip is missing
+                          // Dismissible reminder banner on Driver Home if today's trip or past dates are missing
                           const dismissedDate = localStorage.getItem(DISMISS_DRV_KEY);
                           const existingBanner = document.getElementById('patta-drv-missing-banner');
-                          if (driverName && isMissing && nState.lastFetchAt > 0 && dismissedDate !== nState.todayStr) {
-                              if (!existingBanner) {
-                                  const banner = document.createElement('div');
+                          const hasAlert = isMissing || pastMissingDates.length > 0;
+                          if (driverName && hasAlert && nState.lastFetchAt > 0 && dismissedDate !== nState.todayStr) {
+                              const sig = `${nState.todayStr}_${isMissing ? 1 : 0}_${pastMissingDates.join(',')}`;
+                              let banner = existingBanner;
+                              if (!banner) {
+                                  banner = document.createElement('div');
                                   banner.id = 'patta-drv-missing-banner';
                                   banner.className = 'drv-missing-banner';
-                                  banner.innerHTML = `
-                                      <div style="flex:1;">
-                                          <div style="font-size:0.84rem;font-weight:900;color:#0f172a;display:flex;align-items:center;gap:6px;">
-                                              <span style="width:9px;height:9px;border-radius:50%;background:#ff3b30;display:inline-block;"></span>
-                                              วันนี้ยังไม่ได้ลงงาน (${esc(formatThaiFullDate(nState.todayStr))})
-                                          </div>
-                                          <div style="font-size:0.74rem;color:#64748b;font-weight:600;">หากวิ่งงานแล้ว กดปุ่ม + ด้านล่างเพื่อบันทึกงานได้เลยครับ</div>
-                                      </div>
-                                      <button type="button" id="patta-drv-dismiss-btn" style="border:none;background:#f1f5f9;color:#475569;border-radius:8px;padding:5px 9px;font-size:0.72rem;font-weight:800;cursor:pointer;">ซ่อนวันนี้</button>
-                                  `;
                                   headerBox.parentNode.insertBefore(banner, headerBox.nextSibling);
-                                  document.getElementById('patta-drv-dismiss-btn').onclick = () => {
+                              }
+                              if (banner.dataset.sig !== sig) {
+                                  banner.dataset.sig = sig;
+                                  const titleTxt = isMissing
+                                      ? `วันนี้ยังไม่ได้ลงงาน (${formatThaiFullDate(nState.todayStr)})`
+                                      : `มีวันที่ค้างลงย้อนหลัง ${pastMissingDates.length} วัน`;
+                                  const subTxt = (isMissing && pastMissingDates.length > 0)
+                                      ? `และค้างลงย้อนหลังอีก ${pastMissingDates.length} วัน (${pastMissingDates.slice(0, 3).map(formatThaiShortWithDay).join(', ')}${pastMissingDates.length > 3 ? '...' : ''}) — แตะเพื่อดูรายละเอียด`
+                                      : (pastMissingDates.length > 0
+                                          ? `${pastMissingDates.slice(0, 3).map(formatThaiShortWithDay).join(', ')}${pastMissingDates.length > 3 ? '...' : ''} — แตะเพื่อเช็กหรือข้ามวันหยุด`
+                                          : 'หากวิ่งงานแล้ว กดปุ่ม + ด้านล่างเพื่อบันทึกงานได้เลยครับ');
+                                  banner.innerHTML = `
+                                      <div style="flex:1;cursor:pointer;" id="patta-drv-banner-open">
+                                          <div style="font-size:0.84rem;font-weight:900;color:#0f172a;display:flex;align-items:center;gap:6px;">
+                                              <span style="width:9px;height:9px;border-radius:50%;background:#ff3b30;display:inline-block;flex-shrink:0;"></span>
+                                              ${esc(titleTxt)}
+                                          </div>
+                                          <div style="font-size:0.74rem;color:#64748b;font-weight:600;">${esc(subTxt)}</div>
+                                      </div>
+                                      <button type="button" id="patta-drv-dismiss-btn" style="border:none;background:#f1f5f9;color:#475569;border-radius:8px;padding:5px 9px;font-size:0.72rem;font-weight:800;cursor:pointer;flex-shrink:0;">ซ่อนวันนี้</button>
+                                  `;
+                                  document.getElementById('patta-drv-banner-open').onclick = openNotifModal;
+                                  document.getElementById('patta-drv-dismiss-btn').onclick = (e) => {
+                                      e.stopPropagation();
                                       localStorage.setItem(DISMISS_DRV_KEY, nState.todayStr);
                                       banner.remove();
                                   };
                               }
-                          } else if (existingBanner && (!isMissing || !driverName)) {
+                          } else if (existingBanner && (!hasAlert || !driverName)) {
                               existingBanner.remove();
                           }
                       }
@@ -2839,7 +2935,7 @@
                       const markBtn = document.getElementById('ios-mark-read-btn');
                       if (markBtn) markBtn.onclick = markAllAdminRead;
                   } else {
-                      const { driverName, myTodayTrips, isMissing } = getDriverStatusSummary();
+                      const { driverName, myTodayTrips, isMissing, pastMissingDates } = getDriverStatusSummary();
                       overlay.innerHTML = `
                           <div class="ios-notif-modal" role="dialog" aria-modal="true">
                               <div class="ios-notif-head">
@@ -2859,6 +2955,23 @@
                                       </div>
                                   </div>
 
+                                  ${pastMissingDates.length > 0 ? `
+                                      <div style="background:#fff;border:1px solid #fecaca;border-left:4px solid #d97706;border-radius:14px;padding:12px 14px;">
+                                          <div style="display:flex;justify-content:space-between;align-items:center;gap:8px;margin-bottom:8px;flex-wrap:wrap;">
+                                              <span style="font-size:0.84rem;font-weight:900;color:#0f172a;">🟠 วันที่ค้างลงในรอบบิลนี้ (${pastMissingDates.length} วัน)</span>
+                                              <button type="button" id="ios-drv-off-all" style="border:1px solid #cbd5e1;background:#f8fafc;color:#334155;border-radius:8px;padding:4px 9px;font-size:0.72rem;font-weight:800;cursor:pointer;">ไม่ได้วิ่งทั้งหมด (ข้าม)</button>
+                                          </div>
+                                          <div style="display:flex;flex-direction:column;gap:6px;max-height:180px;overflow-y:auto;">
+                                              ${pastMissingDates.map(dStr => `
+                                                  <div style="background:#f8fafc;border:1px solid #e2e8f0;border-radius:10px;padding:7px 10px;display:flex;justify-content:space-between;align-items:center;gap:8px;">
+                                                      <span style="font-size:0.82rem;font-weight:800;color:#0f172a;">${esc(formatThaiShortWithDay(dStr))}</span>
+                                                      <button type="button" class="ios-drv-off-one" data-date="${esc(dStr)}" style="border:1px solid #cbd5e1;background:#fff;color:#475569;border-radius:8px;padding:3px 9px;font-size:0.72rem;font-weight:800;cursor:pointer;">หยุด/ไม่ได้วิ่ง</button>
+                                                  </div>
+                                              `).join('')}
+                                          </div>
+                                      </div>
+                                  ` : ''}
+
                                   ${myTodayTrips.length > 0 ? `
                                       <div style="background:#f8fafc;border:1px solid #e2e8f0;border-radius:14px;padding:12px 14px;">
                                           <div style="font-size:0.82rem;font-weight:900;color:#0f172a;margin-bottom:8px;">รายการที่ลงวันนี้</div>
@@ -2876,6 +2989,27 @@
                           </div>
                       `;
                       document.getElementById('ios-notif-close').onclick = closeNotifModal;
+                      const offAllBtn = document.getElementById('ios-drv-off-all');
+                      if (offAllBtn) {
+                          offAllBtn.onclick = () => {
+                              const setObj = loadDriverOffDates(driverName);
+                              pastMissingDates.forEach(d => setObj.add(d));
+                              saveDriverOffDates(driverName, setObj);
+                              updateBadgesAndBanner();
+                              renderNotifModal();
+                          };
+                      }
+                      overlay.querySelectorAll('.ios-drv-off-one').forEach(btn => {
+                          btn.onclick = () => {
+                              const dStr = btn.getAttribute('data-date');
+                              if (!dStr) return;
+                              const setObj = loadDriverOffDates(driverName);
+                              setObj.add(dStr);
+                              saveDriverOffDates(driverName, setObj);
+                              updateBadgesAndBanner();
+                              renderNotifModal();
+                          };
+                      });
                   }
               }
 
