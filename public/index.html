@@ -364,7 +364,7 @@
               });
           }, 1200);
 
-          // === Auto Trip Price Helper (Multi-Rate by Trip Count, No Dates Needed) ===
+          // === Auto Trip Price Helper + Unpriced Alert + Bulk Paste + Grouped Billing ===
           (function() {
               const SUPABASE_URL = 'https://sofybjtkbjzxlunzysyg.supabase.co';
               const SUPABASE_ANON_KEY = 'eyJhbGciOiJIUzI1NiIsInR5cCI6IkpXVCJ9.eyJpc3MiOiJzdXBhYmFzZSIsInJlZiI6InNvZnlianRrYmp6eGx1bnp5c3lnIiwicm9sZSI6ImFub24iLCJpYXQiOjE3Njc0NDk4NzEsImV4cCI6MjA4MzAyNTg3MX0.fQMLMUFppzIlCCum29RFKGakM9r96kdlYhl1V2oGZfk';
@@ -374,18 +374,31 @@
 
               const state = {
                   isOpen: false,
+                  mode: 'single', // 'single' | 'paste'
                   month: 0,
                   year: new Date().getFullYear(),
                   driverFilter: '__ALL__',
                   selectedRoute: '',
                   overwriteAll: false,
                   tiers: [{ price: '', count: '' }],
+                  pasteText: '',
                   trips: [],
                   loading: false,
                   saving: false,
                   statusMsg: '',
                   statusType: ''
               };
+
+              const cache = {
+                  periodKey: '',
+                  fetchedAt: 0,
+                  month: null,
+                  year: null,
+                  trips: [],
+                  fetching: false
+              };
+
+              let lastRememberedPeriod = null;
 
               function esc(str) {
                   return String(str == null ? '' : str)
@@ -394,6 +407,12 @@
                       .replace(/>/g, '&gt;')
                       .replace(/"/g, '&quot;')
                       .replace(/'/g, '&#39;');
+              }
+
+              function normalizeDriver(rawName) {
+                  const cleaned = String(rawName || '').trim().replace(/\s+/g, ' ');
+                  if (cleaned.includes('ภัทธา')) return 'นางสาว ภัทธา เรืองวิลัย';
+                  return cleaned;
               }
 
               function getDefaultPeriod() {
@@ -409,25 +428,35 @@
 
               function getActivePeriodFromDom() {
                   const selects = Array.from(document.querySelectorAll('#root select'));
-                  let foundMonth = null;
-                  let foundYear = null;
                   for (let i = 0; i < selects.length; i++) {
                       const sel = selects[i];
                       const firstOpt = sel.options && sel.options[0] ? sel.options[0].textContent.trim() : '';
                       if (firstOpt === 'มกราคม') {
-                          foundMonth = parseInt(sel.value, 10);
+                          const foundMonth = parseInt(sel.value, 10);
                           const nextSel = selects[i + 1];
-                          if (nextSel && nextSel.value && parseInt(nextSel.value, 10) > 2000) {
-                              foundYear = parseInt(nextSel.value, 10);
+                          const foundYear = (nextSel && nextSel.value && parseInt(nextSel.value, 10) > 2000)
+                              ? parseInt(nextSel.value, 10)
+                              : getDefaultPeriod().year;
+                          if (Number.isInteger(foundMonth)) {
+                              lastRememberedPeriod = { month: foundMonth, year: foundYear };
+                              return lastRememberedPeriod;
                           }
-                          break;
                       }
                   }
-                  const def = getDefaultPeriod();
-                  return {
-                      month: Number.isInteger(foundMonth) ? foundMonth : def.month,
-                      year: Number.isInteger(foundYear) ? foundYear : def.year
-                  };
+                  // Check table header span e.g. "มิถุนายน 2026"
+                  const spans = Array.from(document.querySelectorAll('#root span'));
+                  for (const sp of spans) {
+                      const txt = (sp.textContent || '').trim();
+                      const mMatch = txt.match(/^([^\s]+)\s+(20\d{2})$/);
+                      if (mMatch) {
+                          const mIdx = MONTHS_TH.indexOf(mMatch[1]);
+                          if (mIdx !== -1) {
+                              lastRememberedPeriod = { month: mIdx, year: parseInt(mMatch[2], 10) };
+                              return lastRememberedPeriod;
+                          }
+                      }
+                  }
+                  return lastRememberedPeriod || getDefaultPeriod();
               }
 
               function getActiveDriverFromDom() {
@@ -435,10 +464,18 @@
                   for (const el of pills) {
                       const bg = (el.style.backgroundColor || el.style.background || '').toLowerCase();
                       if (bg && bg !== 'rgb(255, 255, 255)' && bg !== '#fff' && bg !== '#ffffff' && bg !== 'transparent') {
-                          return el.textContent.trim();
+                          return normalizeDriver(el.textContent.trim());
                       }
                   }
                   return '__ALL__';
+              }
+
+              function getCurrentAdminTabTitle() {
+                  const divs = Array.from(document.querySelectorAll('#root div'));
+                  const adminLabel = divs.find(el => el.children.length === 0 && el.textContent.trim() === 'ADMIN PANEL');
+                  if (!adminLabel || !adminLabel.parentNode) return '';
+                  const titleEl = adminLabel.nextElementSibling;
+                  return titleEl ? titleEl.textContent.trim() : '';
               }
 
               function getBillingBounds(month, year) {
@@ -480,15 +517,45 @@
                   return text ? JSON.parse(text) : null;
               }
 
+              async function fetchPeriodTrips(month, year) {
+                  const { startStr, endStr } = getBillingBounds(month, year);
+                  const query = `trips?select=id,date,driver_name,route,price,wage,basket,staff_share&date=gte.${startStr}&date=lte.${endStr}&order=date.asc,id.asc`;
+                  const data = await sbFetch(query);
+                  return Array.isArray(data) ? data : [];
+              }
+
+              async function refreshBannerCache(force = false) {
+                  if (cache.fetching) return;
+                  const period = getActivePeriodFromDom();
+                  const key = `${period.month}_${period.year}`;
+                  if (!force && cache.periodKey === key && (Date.now() - cache.fetchedAt < 5000)) return;
+                  cache.fetching = true;
+                  try {
+                      const data = await fetchPeriodTrips(period.month, period.year);
+                      cache.periodKey = key;
+                      cache.month = period.month;
+                      cache.year = period.year;
+                      cache.trips = data;
+                      cache.fetchedAt = Date.now();
+                  } catch (err) {
+                      console.warn('Banner fetch warning:', err);
+                  } finally {
+                      cache.fetching = false;
+                  }
+              }
+
               async function loadTripsForPeriod() {
                   state.loading = true;
                   state.statusMsg = '';
                   renderModal();
                   try {
-                      const { startStr, endStr } = getBillingBounds(state.month, state.year);
-                      const query = `trips?select=id,date,driver_name,route,price,wage&date=gte.${startStr}&date=lte.${endStr}&order=date.asc,id.asc`;
-                      const data = await sbFetch(query);
-                      state.trips = Array.isArray(data) ? data : [];
+                      const data = await fetchPeriodTrips(state.month, state.year);
+                      state.trips = data;
+                      cache.periodKey = `${state.month}_${state.year}`;
+                      cache.month = state.month;
+                      cache.year = state.year;
+                      cache.trips = data;
+                      cache.fetchedAt = Date.now();
                       if (state.driverFilter !== '__ALL__' && !getDriversList().includes(state.driverFilter)) {
                           state.driverFilter = '__ALL__';
                       }
@@ -507,16 +574,10 @@
                   }
               }
 
-              function normalizeDriver(rawName) {
-                  const cleaned = String(rawName || '').trim().replace(/\s+/g, ' ');
-                  if (cleaned.includes('ภัทธา')) return 'นางสาว ภัทธา เรืองวิลัย';
-                  return cleaned;
-              }
-
-              function getFilteredDriverTrips() {
-                  return state.trips.filter(t => {
-                      if (state.driverFilter !== '__ALL__') {
-                          return normalizeDriver(t.driver_name) === normalizeDriver(state.driverFilter);
+              function getFilteredDriverTrips(list = state.trips, driverFilter = state.driverFilter) {
+                  return list.filter(t => {
+                      if (driverFilter !== '__ALL__') {
+                          return normalizeDriver(t.driver_name) === normalizeDriver(driverFilter);
                       }
                       return true;
                   });
@@ -531,9 +592,9 @@
                   return Array.from(set).sort((a, b) => a.localeCompare(b, 'th'));
               }
 
-              function getRouteStats() {
+              function getRouteStats(list = state.trips, driverFilter = state.driverFilter) {
                   const map = new Map();
-                  getFilteredDriverTrips().forEach(t => {
+                  getFilteredDriverTrips(list, driverFilter).forEach(t => {
                       const r = (t.route || '').trim();
                       if (!r || EXPENSE_ROUTES.has(r)) return;
                       if (!map.has(r)) map.set(r, { route: r, total: 0, unpriced: 0 });
@@ -547,9 +608,9 @@
                   });
               }
 
-              function computePreview() {
+              function computeSinglePreview() {
                   const route = (state.selectedRoute || '').trim();
-                  if (!route) return { allRouteTrips: [], targetTrips: [], assignments: [], requestedCount: 0, totalAmount: 0 };
+                  if (!route) return { allRouteTrips: [], targetTrips: [], assignments: [], requestedCount: 0, totalAmount: 0, warnings: [] };
 
                   const allRouteTrips = getFilteredDriverTrips().filter(t => (t.route || '').trim() === route);
                   const targetTrips = state.overwriteAll
@@ -583,13 +644,177 @@
                       });
                   }
 
-                  return { allRouteTrips, targetTrips, assignments, requestedCount, totalAmount };
+                  const warnings = [];
+                  if (requestedCount > targetTrips.length) {
+                      warnings.push(`⚠️ กรอกรวม ${requestedCount} เที่ยว แต่มีเที่ยวที่รอลงราคาอยู่ ${targetTrips.length} เที่ยว (ระบบจะลงให้เฉพาะ ${targetTrips.length} เที่ยวที่มีอยู่จริง)`);
+                  }
+                  const infos = [];
+                  if (requestedCount > 0 && requestedCount < targetTrips.length) {
+                      infos.push(`ℹ️ จะลงราคาให้ ${assignments.length} เที่ยวแรก (ยังเหลืออีก ${targetTrips.length - assignments.length} เที่ยวที่ยังไม่ได้ลงราคา)`);
+                  }
+
+                  return { allRouteTrips, targetTrips, assignments, requestedCount, totalAmount, warnings, infos };
+              }
+
+              function resolveRouteName(rawRoute, availableRoutesSet) {
+                  const cleaned = String(rawRoute || '').trim().replace(/\s+/g, ' ');
+                  if (availableRoutesSet.has(cleaned)) return cleaned;
+                  // Case-insensitive match
+                  for (const r of availableRoutesSet) {
+                      if (r.toLowerCase() === cleaned.toLowerCase()) return r;
+                  }
+                  // Fallback: strip leading "สาย " prefix if DB doesn't have it
+                  const withoutPrefix = cleaned.replace(/^สาย\s*/i, '').trim();
+                  if (availableRoutesSet.has(withoutPrefix)) return withoutPrefix;
+                  return cleaned;
+              }
+
+              function parsePasteLines(rawText) {
+                  const lines = String(rawText || '').split(/\r?\n/);
+                  const items = [];
+                  const errors = [];
+
+                  lines.forEach((rawLine, i) => {
+                      const lineNo = i + 1;
+                      let line = rawLine.trim();
+                      if (!line) return;
+
+                      // Clean common Thai/currency decorators & thousands commas (e.g. 3,332 -> 3332)
+                      line = line.replace(/฿/g, ' ').replace(/บาท/g, ' ').replace(/บ\./g, ' ').replace(/เที่ยว/g, ' ').replace(/\s+/g, ' ').trim();
+                      line = line.replace(/(\d),(?=\d{3}(?:\D|$))/g, '$1');
+
+                      let routePart = '';
+                      let priceVal = NaN;
+                      let countVal = 1;
+
+                      // 1. Tab / Pipe separated (from Excel / CSV / Sheets)
+                      const tabOrPipe = rawLine.includes('\t')
+                          ? rawLine.split('\t').map(s => s.trim())
+                          : (rawLine.includes('|') ? rawLine.split('|').map(s => s.trim()) : null);
+
+                      if (tabOrPipe && tabOrPipe.length >= 2) {
+                          const cols = tabOrPipe.filter(c => c !== '');
+                          if (cols.length >= 3) {
+                              routePart = cols.slice(0, cols.length - 2).join(' ');
+                              priceVal = parseFloat(cols[cols.length - 2].replace(/[^\d.]/g, ''));
+                              countVal = parseInt(cols[cols.length - 1].replace(/[^\d]/g, ''), 10);
+                          } else if (cols.length === 2) {
+                              routePart = cols[0];
+                              const multMatch = cols[1].match(/([\d,.]+)\s*[x×*]\s*(\d+)/i);
+                              if (multMatch) {
+                                  priceVal = parseFloat(multMatch[1].replace(/,/g, ''));
+                                  countVal = parseInt(multMatch[2], 10);
+                              } else {
+                                  priceVal = parseFloat(cols[1].replace(/[^\d.]/g, ''));
+                                  countVal = 1;
+                              }
+                          }
+                      } else {
+                          // 2. Comma separated (safe now that thousands commas were stripped)
+                          const commaParts = line.includes(',') ? line.split(/\s*,\s*/).filter(c => c !== '') : [];
+                          if (commaParts.length >= 3) {
+                              routePart = commaParts.slice(0, commaParts.length - 2).join(', ');
+                              priceVal = parseFloat(commaParts[commaParts.length - 2].replace(/[^\d.]/g, ''));
+                              countVal = parseInt(commaParts[commaParts.length - 1].replace(/[^\d]/g, ''), 10);
+                          } else if (commaParts.length === 2) {
+                              routePart = commaParts[0];
+                              const multMatch = commaParts[1].match(/([\d.]+)\s*[x×*]\s*(\d+)/i);
+                              if (multMatch) {
+                                  priceVal = parseFloat(multMatch[1]);
+                                  countVal = parseInt(multMatch[2], 10);
+                              } else {
+                                  priceVal = parseFloat(commaParts[1].replace(/[^\d.]/g, ''));
+                                  countVal = 1;
+                              }
+                          } else {
+                              // 3. Space / @ / x separated: try "ROUTE PRICE x COUNT" or "ROUTE PRICE COUNT" or "ROUTE PRICE"
+                              const xMatch = line.match(/^(.+?)\s*[@:\s]\s*([\d]+(?:\.\d+)?)\s*[x×*]\s*(\d+)$/i);
+                              if (xMatch) {
+                                  routePart = xMatch[1].trim();
+                                  priceVal = parseFloat(xMatch[2]);
+                                  countVal = parseInt(xMatch[3], 10);
+                              } else {
+                                  const threeMatch = line.match(/^(.+?)\s+([\d]+(?:\.\d+)?)\s+(\d+)$/);
+                                  if (threeMatch) {
+                                      routePart = threeMatch[1].trim();
+                                      priceVal = parseFloat(threeMatch[2]);
+                                      countVal = parseInt(threeMatch[3], 10);
+                                  } else {
+                                      const twoMatch = line.match(/^(.+?)\s*[@:\s]\s*([\d]+(?:\.\d+)?)$/);
+                                      if (twoMatch) {
+                                          routePart = twoMatch[1].trim();
+                                          priceVal = parseFloat(twoMatch[2]);
+                                          countVal = 1;
+                                      }
+                                  }
+                              }
+                          }
+                      }
+
+                      routePart = routePart.replace(/[@:]+$/, '').trim();
+                      if (!routePart || isNaN(priceVal) || priceVal < 0 || isNaN(countVal) || countVal <= 0) {
+                          errors.push(`บรรทัดที่ ${lineNo}: "${rawLine.trim()}" — รูปแบบไม่ถูกต้อง (ตัวอย่าง: 514 3332 3)`);
+                      } else {
+                          items.push({ lineNo, rawRoute: routePart, price: priceVal, count: countVal });
+                      }
+                  });
+
+                  return { items, errors };
+              }
+
+              function computePastePreview() {
+                  const { items, errors } = parsePasteLines(state.pasteText);
+                  const driverTrips = getFilteredDriverTrips();
+                  const availableRoutes = new Set(driverTrips.map(t => (t.route || '').trim()).filter(Boolean));
+                  const usedIds = new Set();
+                  const assignments = [];
+                  const warnings = [...errors];
+                  let requestedCount = 0;
+                  let totalAmount = 0;
+
+                  items.forEach(item => {
+                      const route = resolveRouteName(item.rawRoute, availableRoutes);
+                      requestedCount += item.count;
+                      const candidates = driverTrips.filter(t => {
+                          if (usedIds.has(t.id)) return false;
+                          if ((t.route || '').trim() !== route) return false;
+                          if (!state.overwriteAll && parseFloat(t.price) > 0) return false;
+                          return true;
+                      });
+
+                      const take = Math.min(item.count, candidates.length);
+                      for (let i = 0; i < take; i++) {
+                          const trip = candidates[i];
+                          usedIds.add(trip.id);
+                          totalAmount += item.price;
+                          assignments.push({
+                              trip,
+                              oldPrice: parseFloat(trip.price) || 0,
+                              newPrice: item.price
+                          });
+                      }
+                      if (take < item.count) {
+                          if (!availableRoutes.has(route)) {
+                              warnings.push(`บรรทัดที่ ${item.lineNo}: ไม่พบสาย "${item.rawRoute}" ในรอบบิลนี้`);
+                          } else {
+                              warnings.push(`บรรทัดที่ ${item.lineNo}: สาย "${route}" ขอลง ${item.count} เที่ยว แต่เหลือให้ลง ${take} เที่ยว`);
+                          }
+                      }
+                  });
+
+                  return { assignments, requestedCount, totalAmount, warnings, infos: [] };
+              }
+
+              function computePreview() {
+                  return state.mode === 'paste' ? computePastePreview() : computeSinglePreview();
               }
 
               async function handleSaveAssignments() {
                   const preview = computePreview();
                   if (preview.assignments.length === 0) {
-                      state.statusMsg = 'กรุณาระบุราคาและจำนวนเที่ยวอย่างน้อย 1 รายการ (และต้องมีเที่ยวงานให้ลง)';
+                      state.statusMsg = state.mode === 'paste'
+                          ? 'ไม่พบรายการที่จับคู่ได้ กรุณาตรวจสอบข้อความที่วาง'
+                          : 'กรุณาระบุราคาและจำนวนเที่ยวอย่างน้อย 1 รายการ (และต้องมีเที่ยวงานให้ลง)';
                       state.statusType = 'error';
                       renderModal();
                       return;
@@ -600,7 +825,6 @@
                   renderModal();
 
                   try {
-                      // Group updates by newPrice so each unique price tier does 1 batch PATCH
                       const idsByPrice = new Map();
                       preview.assignments.forEach(a => {
                           if (!idsByPrice.has(a.newPrice)) idsByPrice.set(a.newPrice, []);
@@ -617,11 +841,17 @@
                       }
 
                       const savedCount = preview.assignments.length;
-                      const savedRoute = state.selectedRoute;
+                      const savedLabel = state.mode === 'paste' ? 'หลายสายงาน' : `สาย "${state.selectedRoute}"`;
                       const savedSum = preview.totalAmount;
-                      state.tiers = [{ price: '', count: '' }];
+                      if (state.mode === 'single') {
+                          state.tiers = [{ price: '', count: '' }];
+                      } else {
+                          state.pasteText = '';
+                      }
                       await loadTripsForPeriod();
-                      state.statusMsg = `✅ บันทึกค่าเที่ยวสาย "${savedRoute}" สำเร็จ ${savedCount} เที่ยว (รวม ฿${savedSum.toLocaleString('th-TH')}) — ตารางอัปเดตอัตโนมัติ`;
+                      renderUnpricedBanner();
+                      refreshActiveGroupedBillingIfOpen();
+                      state.statusMsg = `✅ บันทึกค่าเที่ยว${savedLabel}สำเร็จ ${savedCount} เที่ยว (รวม ฿${savedSum.toLocaleString('th-TH')}) — ตารางอัปเดตอัตโนมัติ`;
                       state.statusType = 'success';
                   } catch (err) {
                       console.error('Save error:', err);
@@ -634,7 +864,7 @@
               }
 
               async function handleResetRoutePrices() {
-                  const preview = computePreview();
+                  const preview = computeSinglePreview();
                   const pricedTrips = preview.allRouteTrips.filter(t => parseFloat(t.price) > 0);
                   if (pricedTrips.length === 0) return;
                   if (!window.confirm(`ยืนยันล้างราคาสาย "${state.selectedRoute}" ทั้งหมด ${pricedTrips.length} เที่ยวในรอบเดือนนี้ให้กลับเป็น 0?`)) return;
@@ -650,6 +880,8 @@
                           body: JSON.stringify({ price: 0 })
                       });
                       await loadTripsForPeriod();
+                      renderUnpricedBanner();
+                      refreshActiveGroupedBillingIfOpen();
                       state.statusMsg = `🔄 ล้างราคาสาย "${state.selectedRoute}" เป็น 0 เรียบร้อย (${pricedTrips.length} เที่ยว)`;
                       state.statusType = 'success';
                   } catch (err) {
@@ -695,6 +927,54 @@
                           gap: 12px;
                           flex-wrap: wrap;
                       }
+                      .atp-unpriced-banner {
+                          background: #fffbeb;
+                          border: 1.5px solid #fcd34d;
+                          border-radius: 18px;
+                          padding: 10px 14px;
+                          margin-bottom: 1rem;
+                          display: flex;
+                          flex-direction: column;
+                          gap: 8px;
+                          box-shadow: 0 4px 12px rgba(245, 158, 11, 0.08);
+                      }
+                      .atp-unpriced-pill {
+                          border: 1px solid #f59e0b;
+                          background: #fff;
+                          color: #92400e;
+                          border-radius: 10px;
+                          padding: 4px 10px;
+                          font-size: 0.75rem;
+                          font-weight: 800;
+                          cursor: pointer;
+                          display: inline-flex;
+                          align-items: center;
+                          gap: 4px;
+                      }
+                      .atp-unpriced-pill:hover { background: #fef3c7; }
+                      .atp-mode-tabs {
+                          display: grid;
+                          grid-template-columns: 1fr 1fr;
+                          gap: 6px;
+                          background: #f1f5f9;
+                          padding: 4px;
+                          border-radius: 14px;
+                      }
+                      .atp-mode-tab {
+                          border: none;
+                          padding: 8px 10px;
+                          border-radius: 10px;
+                          font-size: 0.8rem;
+                          font-weight: 800;
+                          cursor: pointer;
+                          background: transparent;
+                          color: #64748b;
+                      }
+                      .atp-mode-tab.active {
+                          background: #fff;
+                          color: #4f46e5;
+                          box-shadow: 0 2px 6px rgba(15, 23, 42, 0.08);
+                      }
                       .atp-overlay {
                           position: fixed;
                           inset: 0;
@@ -710,7 +990,7 @@
                       .atp-modal {
                           background: #ffffff;
                           width: 100%;
-                          max-width: 680px;
+                          max-width: 700px;
                           max-height: 92vh;
                           border-radius: 24px;
                           box-shadow: 0 25px 60px rgba(15, 23, 42, 0.35);
@@ -811,16 +1091,57 @@
                           border-bottom: 1px solid #f1f5f9;
                           color: #1e293b;
                       }
+                      .atp-bill-toggle-btn {
+                          padding: 8px 12px;
+                          border: 1px solid #c4b5fd;
+                          border-radius: 8px;
+                          background: #f5f3ff;
+                          color: #5b21b6;
+                          cursor: pointer;
+                          font-size: 0.82rem;
+                          font-weight: 800;
+                          display: inline-flex;
+                          align-items: center;
+                          gap: 6px;
+                      }
+                      .atp-bill-toggle-btn.active {
+                          background: #5b21b6;
+                          color: #fff;
+                          border-color: #5b21b6;
+                      }
+                      .atp-grouped-billing {
+                          padding: 1.5rem 2rem 2rem 2rem;
+                          font-family: 'Sarabun', sans-serif;
+                          color: #1e293b;
+                      }
+                      .atp-gb-table {
+                          width: 100%;
+                          border-collapse: collapse;
+                          font-size: 0.9rem;
+                      }
+                      .atp-gb-table th {
+                          background: #f8fafc;
+                          padding: 10px 12px;
+                          border-bottom: 2px solid #e2e8f0;
+                          font-weight: 800;
+                          color: #475569;
+                      }
+                      .atp-gb-table td {
+                          padding: 9px 12px;
+                          border-bottom: 1px solid #f1f5f9;
+                      }
                   `;
                   document.head.appendChild(s);
               }
 
-              function openModal() {
+              function openModal(presetRoute = '', mode = 'single') {
                   const period = getActivePeriodFromDom();
                   state.month = period.month;
                   state.year = period.year;
                   const activeDrv = getActiveDriverFromDom();
                   state.driverFilter = activeDrv === '__ALL__' ? '__ALL__' : normalizeDriver(activeDrv);
+                  if (presetRoute) state.selectedRoute = presetRoute;
+                  state.mode = mode;
                   state.isOpen = true;
                   state.statusMsg = '';
                   state.tiers = [{ price: '', count: '' }];
@@ -838,20 +1159,31 @@
                   const saveBtn = document.getElementById('atp-save-btn');
                   if (!box) return;
                   const preview = computePreview();
-                  const { allRouteTrips, targetTrips, assignments, requestedCount, totalAmount } = preview;
+                  const { assignments, totalAmount, warnings = [], infos = [] } = preview;
 
-                  let warnHtml = '';
-                  if (state.selectedRoute && requestedCount > targetTrips.length) {
-                      warnHtml = `<div style="padding:8px 12px;background:#fffbeb;border:1px solid #fcd34d;border-radius:10px;color:#92400e;font-size:0.78rem;font-weight:700;">⚠️ กรอกรวม ${requestedCount} เที่ยว แต่มีเที่ยวที่รอลงราคาอยู่ ${targetTrips.length} เที่ยว (ระบบจะลงให้เฉพาะ ${targetTrips.length} เที่ยวที่มีอยู่จริง)</div>`;
-                  } else if (state.selectedRoute && requestedCount > 0 && requestedCount < targetTrips.length) {
-                      warnHtml = `<div style="padding:8px 12px;background:#eff6ff;border:1px solid #bfdbfe;border-radius:10px;color:#1e40af;font-size:0.78rem;font-weight:700;">ℹ️ จะลงราคาให้ ${assignments.length} เที่ยวแรก (ยังเหลืออีก ${targetTrips.length - assignments.length} เที่ยวที่ยังไม่ได้ลงราคา)</div>`;
+                  const warnHtml = warnings.map(w => `
+                      <div style="padding:7px 11px;background:#fffbeb;border:1px solid #fcd34d;border-radius:10px;color:#92400e;font-size:0.76rem;font-weight:700;">${esc(w)}</div>
+                  `).join('');
+
+                  const infoHtml = infos.map(inf => `
+                      <div style="padding:7px 11px;background:#eff6ff;border:1px solid #bfdbfe;border-radius:10px;color:#1e40af;font-size:0.76rem;font-weight:700;">${esc(inf)}</div>
+                  `).join('');
+
+                  let emptyMsg = 'ใส่ราคาและจำนวนเที่ยวด้านบนเพื่อดูตัวอย่าง';
+                  if (state.mode === 'paste') {
+                      emptyMsg = 'วางรายการด้านบนเพื่อดูตัวอย่างการจับคู่อัตโนมัติ';
+                  } else if (!state.selectedRoute) {
+                      emptyMsg = 'กรุณาเลือกสายงาน';
+                  } else if (preview.targetTrips && preview.targetTrips.length === 0 && preview.allRouteTrips && preview.allRouteTrips.length > 0) {
+                      emptyMsg = 'สายนี้ลงราคาครบทุกเที่ยวแล้ว (ติ๊ก "เขียนทับราคาเดิม" หากต้องการจัดใหม่)';
                   }
 
                   const rowsHtml = assignments.length === 0
-                      ? `<tr><td colspan="4" style="text-align:center;padding:16px;color:#94a3b8;">${state.selectedRoute ? (targetTrips.length === 0 && allRouteTrips.length > 0 ? 'สายนี้ลงราคาครบทุกเที่ยวแล้ว (ติ๊ก "เขียนทับราคาเดิม" หากต้องการจัดใหม่)' : 'ใส่ราคาและจำนวนเที่ยวด้านบนเพื่อดูตัวอย่าง') : 'กรุณาเลือกสายงาน'}</td></tr>`
+                      ? `<tr><td colspan="5" style="text-align:center;padding:16px;color:#94a3b8;">${esc(emptyMsg)}</td></tr>`
                       : assignments.map((a, idx) => `
                           <tr>
                               <td style="font-weight:700;color:#64748b;">#${idx + 1}</td>
+                              <td style="font-weight:800;color:#4f46e5;">${esc(a.trip.route || '-')}</td>
                               <td>${esc(formatThaiShortDate(a.trip.date))}</td>
                               <td>${esc(a.trip.driver_name || '-')}</td>
                               <td style="text-align:right;font-weight:800;">
@@ -867,12 +1199,13 @@
                           <span style="font-size:0.8rem;font-weight:800;color:#334155;">ตัวอย่างการจับคู่ตามลำดับวันที่ (${assignments.length} เที่ยว)</span>
                           <span style="font-size:0.82rem;font-weight:900;color:#4f46e5;">รวม ฿${totalAmount.toLocaleString('th-TH')}</span>
                       </div>
-                      ${warnHtml}
+                      <div style="display:flex;flex-direction:column;gap:4px;">${warnHtml}${infoHtml}</div>
                       <div class="atp-preview-box" style="margin-top:6px;max-height:190px;overflow-y:auto;">
                           <table class="atp-preview-table">
                               <thead>
                                   <tr>
                                       <th style="width:40px;">ลำดับ</th>
+                                      <th>สายงาน</th>
                                       <th>วันที่วิ่งจริง</th>
                                       <th>คนขับ</th>
                                       <th style="text-align:right;">ราคาเดิม → ใหม่</th>
@@ -915,6 +1248,73 @@
                   const years = [];
                   for (let y = currentYearNow - 2; y <= currentYearNow + 2; y++) years.push(y);
 
+                  const singleModeHtml = `
+                      <div>
+                          <div style="display:flex;justify-content:space-between;align-items:center;margin-bottom:6px;flex-wrap:wrap;gap:6px;">
+                              <label style="font-size:0.78rem;font-weight:900;color:#334155;">1) เลือกสายงานที่วิ่งในรอบบิลนี้</label>
+                              ${selectedStat ? `<span style="font-size:0.75rem;font-weight:800;color:#6d28d9;">สาย ${esc(selectedStat.route)}: รอลงราคา ${selectedStat.unpriced} / ทั้งหมด ${selectedStat.total} เที่ยว</span>` : ''}
+                          </div>
+                          ${state.loading
+                              ? `<div style="padding:14px;text-align:center;color:#64748b;font-weight:700;background:#f8fafc;border-radius:12px;">กำลังโหลดรายการเที่ยวจากฐานข้อมูล...</div>`
+                              : routeStats.length === 0
+                                  ? `<div style="padding:14px;text-align:center;color:#94a3b8;font-weight:700;background:#f8fafc;border-radius:12px;">ไม่พบเที่ยววิ่งในรอบบิลนี้</div>`
+                                  : `<div style="display:flex;flex-wrap:wrap;gap:6px;max-height:110px;overflow-y:auto;padding:2px;">
+                                      ${routeStats.map(r => `
+                                          <button type="button" class="atp-chip ${r.route === state.selectedRoute ? 'active' : (r.unpriced > 0 ? 'pending' : '')}" data-route="${esc(r.route)}">
+                                              <span>${esc(r.route)}</span>
+                                              <span class="atp-badge">${r.unpriced > 0 ? `รอลง ${r.unpriced}/${r.total}` : `ครบ ${r.total}/${r.total}`}</span>
+                                          </button>
+                                      `).join('')}
+                                  </div>`
+                          }
+                      </div>
+
+                      <div style="background:#f8fafc;border:1px solid #e2e8f0;border-radius:16px;padding:12px;">
+                          <div style="display:flex;justify-content:space-between;align-items:center;margin-bottom:8px;gap:8px;flex-wrap:wrap;">
+                              <label style="font-size:0.78rem;font-weight:900;color:#334155;">2) ระบุราคาค่าเที่ยว และจำนวนเที่ยว (เพิ่มได้หลายเรต)</label>
+                              <button type="button" id="atp-add-tier-btn" style="border:1px solid #6366f1;background:#eef2ff;color:#4f46e5;padding:4px 10px;border-radius:8px;font-size:0.75rem;font-weight:800;cursor:pointer;">+ เพิ่มเรตราคา</button>
+                          </div>
+                          <div style="display:flex;flex-direction:column;gap:8px;" id="atp-tiers-list">
+                              ${state.tiers.map((t, idx) => `
+                                  <div class="atp-tier-row">
+                                      <input type="number" min="0" step="any" class="atp-input atp-tier-price" data-idx="${idx}" value="${esc(t.price)}" placeholder="ราคา (เช่น 3332)" />
+                                      <input type="number" min="1" step="1" class="atp-input atp-tier-count" data-idx="${idx}" value="${esc(t.count)}" placeholder="กี่เที่ยว (เช่น 3)" />
+                                      ${state.tiers.length > 1
+                                          ? `<button type="button" class="atp-del-tier" data-idx="${idx}" style="border:none;background:#fee2e2;color:#dc2626;width:36px;height:38px;border-radius:10px;font-weight:900;cursor:pointer;">✕</button>`
+                                          : `<div style="width:36px;"></div>`
+                                      }
+                                  </div>
+                              `).join('')}
+                          </div>
+                          <div style="display:flex;justify-content:space-between;align-items:center;margin-top:10px;flex-wrap:wrap;gap:8px;">
+                              <label style="display:inline-flex;align-items:center;gap:6px;font-size:0.76rem;font-weight:700;color:#475569;cursor:pointer;">
+                                  <input type="checkbox" id="atp-overwrite-chk" ${state.overwriteAll ? 'checked' : ''} />
+                                  เขียนทับราคาเดิมทั้งหมดของสายนี้ (ถ้าไม่ติ๊ก จะลงเฉพาะเที่ยวที่ราคายังเป็น 0)
+                              </label>
+                              ${selectedStat && selectedStat.total > selectedStat.unpriced ? `<button type="button" id="atp-reset-route-btn" style="border:none;background:none;color:#dc2626;font-size:0.74rem;font-weight:800;cursor:pointer;text-decoration:underline;">ล้างราคาสายนี้เป็น 0</button>` : ''}
+                          </div>
+                      </div>
+                  `;
+
+                  const pasteModeHtml = `
+                      <div style="background:#f8fafc;border:1px solid #e2e8f0;border-radius:16px;padding:12px;display:flex;flex-direction:column;gap:8px;">
+                          <div style="display:flex;justify-content:space-between;align-items:center;flex-wrap:wrap;gap:6px;">
+                              <label style="font-size:0.78rem;font-weight:900;color:#334155;">วางรายการจาก Excel / LINE (บรรทัดละ 1 รายการ)</label>
+                              <span style="font-size:0.72rem;color:#64748b;font-weight:700;">รูปแบบ: <code>สายงาน ราคา จำนวนเที่ยว</code></span>
+                          </div>
+                          <textarea id="atp-paste-textarea" rows="5" class="atp-input" style="font-family:monospace;font-size:0.84rem;line-height:1.45;resize:vertical;" placeholder="ตัวอย่าง (ก๊อปจาก Excel หรือพิมพ์วางได้เลย):&#10;514  3332  3&#10;514  3219  2&#10;512  2800  4">${esc(state.pasteText)}</textarea>
+                          ${routeStats.some(r => r.unpriced > 0) ? `
+                              <div style="font-size:0.72rem;color:#6d28d9;font-weight:700;">
+                                  สายที่รอลงราคา: ${routeStats.filter(r => r.unpriced > 0).map(r => `${esc(r.route)} (${r.unpriced})`).join(', ')}
+                              </div>
+                          ` : ''}
+                          <label style="display:inline-flex;align-items:center;gap:6px;font-size:0.76rem;font-weight:700;color:#475569;cursor:pointer;">
+                              <input type="checkbox" id="atp-overwrite-chk" ${state.overwriteAll ? 'checked' : ''} />
+                              เขียนทับราคาเดิม (ถ้าไม่ติ๊ก จะลงเฉพาะเที่ยวที่ราคายังเป็น 0)
+                          </label>
+                      </div>
+                  `;
+
                   overlay.innerHTML = `
                       <div class="atp-modal" role="dialog" aria-modal="true">
                           <div class="atp-modal-head">
@@ -955,51 +1355,12 @@
                                   </div>
                               </div>
 
-                              <div>
-                                  <div style="display:flex;justify-content:space-between;align-items:center;margin-bottom:6px;">
-                                      <label style="font-size:0.78rem;font-weight:900;color:#334155;">1) เลือกสายงานที่วิ่งในรอบบิลนี้</label>
-                                      ${selectedStat ? `<span style="font-size:0.75rem;font-weight:800;color:#6d28d9;">สาย ${esc(selectedStat.route)}: รอลงราคา ${selectedStat.unpriced} / ทั้งหมด ${selectedStat.total} เที่ยว</span>` : ''}
-                                  </div>
-                                  ${state.loading
-                                      ? `<div style="padding:14px;text-align:center;color:#64748b;font-weight:700;background:#f8fafc;border-radius:12px;">กำลังโหลดรายการเที่ยวจากฐานข้อมูล...</div>`
-                                      : routeStats.length === 0
-                                          ? `<div style="padding:14px;text-align:center;color:#94a3b8;font-weight:700;background:#f8fafc;border-radius:12px;">ไม่พบเที่ยววิ่งในรอบบิลนี้</div>`
-                                          : `<div style="display:flex;flex-wrap:wrap;gap:6px;max-height:110px;overflow-y:auto;padding:2px;">
-                                              ${routeStats.map(r => `
-                                                  <button type="button" class="atp-chip ${r.route === state.selectedRoute ? 'active' : (r.unpriced > 0 ? 'pending' : '')}" data-route="${esc(r.route)}">
-                                                      <span>${esc(r.route)}</span>
-                                                      <span class="atp-badge">${r.unpriced > 0 ? `รอลง ${r.unpriced}/${r.total}` : `ครบ ${r.total}/${r.total}`}</span>
-                                                  </button>
-                                              `).join('')}
-                                          </div>`
-                                  }
+                              <div class="atp-mode-tabs">
+                                  <button type="button" id="atp-tab-single" class="atp-mode-tab ${state.mode === 'single' ? 'active' : ''}">เลือกทีละสายงาน</button>
+                                  <button type="button" id="atp-tab-paste" class="atp-mode-tab ${state.mode === 'paste' ? 'active' : ''}">📋 วางจาก Excel / LINE (หลายสาย)</button>
                               </div>
 
-                              <div style="background:#f8fafc;border:1px solid #e2e8f0;border-radius:16px;padding:12px;">
-                                  <div style="display:flex;justify-content:space-between;align-items:center;margin-bottom:8px;gap:8px;flex-wrap:wrap;">
-                                      <label style="font-size:0.78rem;font-weight:900;color:#334155;">2) ระบุราคาค่าเที่ยว และจำนวนเที่ยว (เพิ่มได้หลายเรต)</label>
-                                      <button type="button" id="atp-add-tier-btn" style="border:1px solid #6366f1;background:#eef2ff;color:#4f46e5;padding:4px 10px;border-radius:8px;font-size:0.75rem;font-weight:800;cursor:pointer;">+ เพิ่มเรตราคา</button>
-                                  </div>
-                                  <div style="display:flex;flex-direction:column;gap:8px;" id="atp-tiers-list">
-                                      ${state.tiers.map((t, idx) => `
-                                          <div class="atp-tier-row">
-                                              <input type="number" min="0" step="any" class="atp-input atp-tier-price" data-idx="${idx}" value="${esc(t.price)}" placeholder="ราคา (เช่น 3332)" />
-                                              <input type="number" min="1" step="1" class="atp-input atp-tier-count" data-idx="${idx}" value="${esc(t.count)}" placeholder="กี่เที่ยว (เช่น 3)" />
-                                              ${state.tiers.length > 1
-                                                  ? `<button type="button" class="atp-del-tier" data-idx="${idx}" style="border:none;background:#fee2e2;color:#dc2626;width:36px;height:38px;border-radius:10px;font-weight:900;cursor:pointer;">✕</button>`
-                                                  : `<div style="width:36px;"></div>`
-                                              }
-                                          </div>
-                                      `).join('')}
-                                  </div>
-                                  <div style="display:flex;justify-content:space-between;align-items:center;margin-top:10px;flex-wrap:wrap;gap:8px;">
-                                      <label style="display:inline-flex;align-items:center;gap:6px;font-size:0.76rem;font-weight:700;color:#475569;cursor:pointer;">
-                                          <input type="checkbox" id="atp-overwrite-chk" ${state.overwriteAll ? 'checked' : ''} />
-                                          เขียนทับราคาเดิมทั้งหมดของสายนี้ (ถ้าไม่ติ๊ก จะลงเฉพาะเที่ยวที่ราคายังเป็น 0)
-                                      </label>
-                                      ${selectedStat && selectedStat.total > selectedStat.unpriced ? `<button type="button" id="atp-reset-route-btn" style="border:none;background:none;color:#dc2626;font-size:0.74rem;font-weight:800;cursor:pointer;text-decoration:underline;">ล้างราคาสายนี้เป็น 0</button>` : ''}
-                                  </div>
-                              </div>
+                              ${state.mode === 'paste' ? pasteModeHtml : singleModeHtml}
 
                               <div id="atp-preview-section"></div>
                           </div>
@@ -1016,6 +1377,13 @@
                   document.getElementById('atp-cancel-btn').onclick = closeModal;
                   const reloadBtn = document.getElementById('atp-reload-page-btn');
                   if (reloadBtn) reloadBtn.onclick = () => window.location.reload();
+
+                  document.getElementById('atp-tab-single').onclick = () => {
+                      if (state.mode !== 'single') { state.mode = 'single'; renderModal(); }
+                  };
+                  document.getElementById('atp-tab-paste').onclick = () => {
+                      if (state.mode !== 'paste') { state.mode = 'paste'; renderModal(); }
+                  };
 
                   document.getElementById('atp-month-sel').onchange = (e) => {
                       state.month = parseInt(e.target.value, 10);
@@ -1035,57 +1403,296 @@
                       renderModal();
                   };
 
-                  overlay.querySelectorAll('.atp-chip[data-route]').forEach(btn => {
-                      btn.onclick = () => {
-                          state.selectedRoute = btn.getAttribute('data-route') || '';
-                          renderModal();
-                      };
-                  });
-
-                  document.getElementById('atp-add-tier-btn').onclick = () => {
-                      state.tiers.push({ price: '', count: '' });
-                      renderModal();
-                  };
-
-                  overlay.querySelectorAll('.atp-del-tier').forEach(btn => {
-                      btn.onclick = () => {
-                          const idx = parseInt(btn.getAttribute('data-idx'), 10);
-                          if (state.tiers.length > 1) {
-                              state.tiers.splice(idx, 1);
+                  if (state.mode === 'single') {
+                      overlay.querySelectorAll('.atp-chip[data-route]').forEach(btn => {
+                          btn.onclick = () => {
+                              state.selectedRoute = btn.getAttribute('data-route') || '';
                               renderModal();
-                          }
-                      };
-                  });
+                          };
+                      });
 
-                  overlay.querySelectorAll('.atp-tier-price').forEach(inp => {
-                      inp.oninput = (e) => {
-                          const idx = parseInt(e.target.getAttribute('data-idx'), 10);
-                          state.tiers[idx].price = e.target.value;
+                      const addTierBtn = document.getElementById('atp-add-tier-btn');
+                      if (addTierBtn) {
+                          addTierBtn.onclick = () => {
+                              state.tiers.push({ price: '', count: '' });
+                              renderModal();
+                          };
+                      }
+
+                      overlay.querySelectorAll('.atp-del-tier').forEach(btn => {
+                          btn.onclick = () => {
+                              const idx = parseInt(btn.getAttribute('data-idx'), 10);
+                              if (state.tiers.length > 1) {
+                                  state.tiers.splice(idx, 1);
+                                  renderModal();
+                              }
+                          };
+                      });
+
+                      overlay.querySelectorAll('.atp-tier-price').forEach(inp => {
+                          inp.oninput = (e) => {
+                              const idx = parseInt(e.target.getAttribute('data-idx'), 10);
+                              state.tiers[idx].price = e.target.value;
+                              renderPreviewSectionOnly();
+                          };
+                      });
+                      overlay.querySelectorAll('.atp-tier-count').forEach(inp => {
+                          inp.oninput = (e) => {
+                              const idx = parseInt(e.target.getAttribute('data-idx'), 10);
+                              state.tiers[idx].count = e.target.value;
+                              renderPreviewSectionOnly();
+                          };
+                      });
+
+                      const resetBtn = document.getElementById('atp-reset-route-btn');
+                      if (resetBtn) resetBtn.onclick = handleResetRoutePrices;
+                  } else {
+                      const ta = document.getElementById('atp-paste-textarea');
+                      if (ta) {
+                          ta.oninput = (e) => {
+                              state.pasteText = e.target.value;
+                              renderPreviewSectionOnly();
+                          };
+                      }
+                  }
+
+                  const overwriteChk = document.getElementById('atp-overwrite-chk');
+                  if (overwriteChk) {
+                      overwriteChk.onchange = (e) => {
+                          state.overwriteAll = e.target.checked;
                           renderPreviewSectionOnly();
                       };
-                  });
-                  overlay.querySelectorAll('.atp-tier-count').forEach(inp => {
-                      inp.oninput = (e) => {
-                          const idx = parseInt(e.target.getAttribute('data-idx'), 10);
-                          state.tiers[idx].count = e.target.value;
-                          renderPreviewSectionOnly();
-                      };
-                  });
-
-                  document.getElementById('atp-overwrite-chk').onchange = (e) => {
-                      state.overwriteAll = e.target.checked;
-                      renderPreviewSectionOnly();
-                  };
-
-                  const resetBtn = document.getElementById('atp-reset-route-btn');
-                  if (resetBtn) resetBtn.onclick = handleResetRoutePrices;
+                  }
 
                   document.getElementById('atp-save-btn').onclick = handleSaveAssignments;
 
                   renderPreviewSectionOnly();
               }
 
-              function syncAdminEntryPoints() {
+              // === 1. Unpriced Trips Alert Banner ===
+              function renderUnpricedBanner() {
+                  const divs = Array.from(document.querySelectorAll('#root div'));
+                  const adminLabel = divs.find(el => el.children.length === 0 && el.textContent.trim() === 'ADMIN PANEL');
+                  const headerBar = adminLabel && adminLabel.parentNode ? adminLabel.parentNode.parentNode : null;
+                  const tabTitle = getCurrentAdminTabTitle();
+                  const showOnTab = tabTitle === 'สรุปพนักงาน' || tabTitle === 'ตารางงานทั้งหมด' || tabTitle === 'ใบวางบิล';
+
+                  const existing = document.getElementById('atp-unpriced-banner');
+                  if (!headerBar || !headerBar.parentNode || !showOnTab) {
+                      if (existing) existing.remove();
+                      return;
+                  }
+
+                  const period = getActivePeriodFromDom();
+                  if (cache.month !== period.month || cache.year !== period.year) {
+                      if (existing) existing.remove();
+                      return;
+                  }
+
+                  const driverFilter = tabTitle === 'ตารางงานทั้งหมด' ? '__ALL__' : getActiveDriverFromDom();
+                  const routeStats = getRouteStats(cache.trips, driverFilter).filter(r => r.unpriced > 0);
+                  const totalUnpriced = routeStats.reduce((sum, r) => sum + r.unpriced, 0);
+
+                  if (totalUnpriced === 0) {
+                      if (existing) existing.remove();
+                      return;
+                  }
+
+                  const signature = `${period.month}_${period.year}_${driverFilter}_${routeStats.map(r => r.route + ':' + r.unpriced).join(',')}`;
+                  let banner = existing;
+                  if (!banner) {
+                      banner = document.createElement('div');
+                      banner.id = 'atp-unpriced-banner';
+                      banner.className = 'atp-unpriced-banner';
+                      headerBar.parentNode.insertBefore(banner, headerBar.nextSibling);
+                  }
+                  if (banner.dataset.sig === signature) return;
+                  banner.dataset.sig = signature;
+
+                  const scopeText = driverFilter === '__ALL__' ? 'รอบนี้' : `ของ ${driverFilter}`;
+                  banner.innerHTML = `
+                      <div style="display:flex;justify-content:space-between;align-items:center;gap:8px;flex-wrap:wrap;">
+                          <span style="font-size:0.82rem;font-weight:900;color:#92400e;">⚠️ ${esc(scopeText)}ยังมี ${totalUnpriced} เที่ยวที่ยังไม่ได้ลงค่าเที่ยว (กดที่ชื่อสายเพื่อลงราคาด่วน)</span>
+                          <button type="button" id="atp-banner-paste-btn" style="border:none;background:#f59e0b;color:#fff;border-radius:9px;padding:4px 10px;font-size:0.74rem;font-weight:800;cursor:pointer;">📋 วางจาก Excel</button>
+                      </div>
+                      <div style="display:flex;flex-wrap:wrap;gap:6px;">
+                          ${routeStats.map(r => `<button type="button" class="atp-unpriced-pill" data-route="${esc(r.route)}">${esc(r.route)} <span>(${r.unpriced})</span></button>`).join('')}
+                      </div>
+                  `;
+
+                  banner.querySelectorAll('.atp-unpriced-pill').forEach(btn => {
+                      btn.onclick = () => openModal(btn.getAttribute('data-route') || '', 'single');
+                  });
+                  const pasteBtn = document.getElementById('atp-banner-paste-btn');
+                  if (pasteBtn) pasteBtn.onclick = () => openModal('', 'paste');
+              }
+
+              // === 2. Grouped Billing Summary View (Route + Price across whole billing cycle) ===
+              function buildGroupedBillingHtml(isWageSlip, driverFilter, period) {
+                  const { startStr, endStr } = getBillingBounds(period.month, period.year);
+                  const driverTrips = getFilteredDriverTrips(cache.trips, driverFilter);
+                  const delGroups = new Map();
+                  const bskGroups = new Map();
+                  let unpricedCount = 0;
+
+                  driverTrips.forEach(t => {
+                      const route = (t.route || '').trim();
+                      if (!route) return;
+                      const delVal = parseFloat(isWageSlip ? t.wage : t.price) || 0;
+                      const bskVal = parseFloat(isWageSlip ? t.staff_share : t.basket) || 0;
+                      if (!isWageSlip && !EXPENSE_ROUTES.has(route) && !(parseFloat(t.price) > 0)) {
+                          unpricedCount += 1;
+                      }
+                      if (delVal > 0) {
+                          const key = `${route}__${delVal}`;
+                          if (!delGroups.has(key)) delGroups.set(key, { route, price: delVal, count: 0, total: 0 });
+                          const g = delGroups.get(key);
+                          g.count += 1;
+                          g.total += delVal;
+                      }
+                      if (bskVal > 0) {
+                          const key = `${route}__${bskVal}`;
+                          if (!bskGroups.has(key)) bskGroups.set(key, { route, price: bskVal, count: 0, total: 0 });
+                          const g = bskGroups.get(key);
+                          g.count += 1;
+                          g.total += bskVal;
+                      }
+                  });
+
+                  const delRows = Array.from(delGroups.values()).sort((a, b) => a.route.localeCompare(b.route, 'th') || a.price - b.price);
+                  const bskRows = Array.from(bskGroups.values()).sort((a, b) => a.route.localeCompare(b.route, 'th') || a.price - b.price);
+                  const delSum = delRows.reduce((s, r) => s + r.total, 0);
+                  const bskSum = bskRows.reduce((s, r) => s + r.total, 0);
+                  const grandSum = delSum + bskSum;
+                  const totalTripsCount = delRows.reduce((s, r) => s + r.count, 0);
+
+                  return `
+                      <div style="display:flex;justify-content:space-between;align-items:flex-end;margin-bottom:1rem;padding-bottom:0.75rem;border-bottom:2px solid #D4AF37;flex-wrap:wrap;gap:8px;">
+                          <div>
+                              <h2 style="margin:0;font-size:1.1rem;font-weight:900;color:#1e293b;">สรุปรวมยอดทั้งรอบบิล (แยกตามสายงาน + ราคา)</h2>
+                              <div style="font-size:0.8rem;color:#64748b;font-weight:700;">${esc(driverFilter === '__ALL__' ? 'ทุกคนในรอบบิล' : driverFilter)} • รอบ ${esc(formatThaiShortDate(startStr))} – ${esc(formatThaiShortDate(endStr))}</div>
+                          </div>
+                          <div style="text-align:right;">
+                              <div style="font-size:0.72rem;color:#64748b;font-weight:700;">รวมทั้งสิ้น (${totalTripsCount} เที่ยวที่มีราคา)</div>
+                              <div style="font-size:1.2rem;font-weight:900;color:#059669;">฿${grandSum.toLocaleString('th-TH')}</div>
+                          </div>
+                      </div>
+                      ${unpricedCount > 0 ? `<div class="no-print" style="margin-bottom:12px;padding:8px 12px;background:#fffbeb;border:1px solid #fcd34d;border-radius:10px;color:#92400e;font-size:0.78rem;font-weight:700;">⚠️ ยังมีอีก ${unpricedCount} เที่ยวที่ราคายังเป็น 0 บาท (ยังไม่รวมในตารางนี้)</div>` : ''}
+                      <table class="atp-gb-table">
+                          <thead>
+                              <tr>
+                                  <th style="width:50px;text-align:center;">ลำดับ</th>
+                                  <th style="text-align:left;">สายงาน</th>
+                                  <th style="width:90px;text-align:center;">จำนวนเที่ยว</th>
+                                  <th style="width:130px;text-align:right;">ราคา/เที่ยว</th>
+                                  <th style="width:140px;text-align:right;">รวมเงิน</th>
+                              </tr>
+                          </thead>
+                          <tbody>
+                              ${delRows.length === 0
+                                  ? `<tr><td colspan="5" style="text-align:center;padding:24px;color:#94a3b8;">ไม่มีรายการค่าเที่ยว</td></tr>`
+                                  : delRows.map((r, idx) => `
+                                      <tr>
+                                          <td style="text-align:center;color:#64748b;">${idx + 1}</td>
+                                          <td style="font-weight:800;">${esc(r.route)}</td>
+                                          <td style="text-align:center;font-weight:800;">${r.count}</td>
+                                          <td style="text-align:right;font-family:monospace;">${r.price.toLocaleString('th-TH')}</td>
+                                          <td style="text-align:right;font-weight:900;font-family:monospace;">${r.total.toLocaleString('th-TH')}</td>
+                                      </tr>
+                                  `).join('')
+                              }
+                          </tbody>
+                          <tfoot>
+                              <tr style="background:#f8fafc;font-weight:900;">
+                                  <td colspan="2" style="text-align:right;">รวมค่าขนส่ง (${totalTripsCount} เที่ยว)</td>
+                                  <td style="text-align:center;">${totalTripsCount}</td>
+                                  <td></td>
+                                  <td style="text-align:right;font-family:monospace;color:#0f172a;">฿${delSum.toLocaleString('th-TH')}</td>
+                              </tr>
+                          </tfoot>
+                      </table>
+                      ${bskRows.length > 0 ? `
+                          <h4 style="margin:1.25rem 0 0.5rem 0;font-size:0.95rem;font-weight:900;color:#334155;">รายการค่าตะกร้าสินค้า (รวมทั้งรอบ)</h4>
+                          <table class="atp-gb-table">
+                              <thead>
+                                  <tr>
+                                      <th style="width:50px;text-align:center;">ลำดับ</th>
+                                      <th style="text-align:left;">สายงาน</th>
+                                      <th style="width:90px;text-align:center;">จำนวน</th>
+                                      <th style="width:130px;text-align:right;">ต่อหน่วย</th>
+                                      <th style="width:140px;text-align:right;">รวมเงิน</th>
+                                  </tr>
+                              </thead>
+                              <tbody>
+                                  ${bskRows.map((r, idx) => `
+                                      <tr>
+                                          <td style="text-align:center;color:#64748b;">${idx + 1}</td>
+                                          <td style="font-weight:800;">${esc(r.route)}</td>
+                                          <td style="text-align:center;font-weight:800;">${r.count}</td>
+                                          <td style="text-align:right;font-family:monospace;">${r.price.toLocaleString('th-TH')}</td>
+                                          <td style="text-align:right;font-weight:900;font-family:monospace;">${r.total.toLocaleString('th-TH')}</td>
+                                      </tr>
+                                  `).join('')}
+                              </tbody>
+                          </table>
+                      ` : ''}
+                  `;
+              }
+
+              function refreshActiveGroupedBillingIfOpen() {
+                  const view = document.getElementById('atp-billing-grouped-view');
+                  if (!view || view.style.display === 'none') return;
+                  const container = view.closest('.billing-statement-container');
+                  if (!container) return;
+                  const isWageSlip = !!(container.querySelector('h2') && container.querySelector('h2').textContent.includes('ใบแจ้งยอดค่าจ้าง'));
+                  const period = getActivePeriodFromDom();
+                  const driverFilter = getActiveDriverFromDom();
+                  view.innerHTML = buildGroupedBillingHtml(isWageSlip, driverFilter, period);
+              }
+
+              function syncBillingGroupedToggle() {
+                  const container = document.querySelector('#root .billing-statement-container');
+                  if (!container) return;
+                  const toolbar = container.querySelector(':scope > .no-print');
+                  const contentWrapper = container.querySelector(':scope > .billing-content-wrapper');
+                  if (!toolbar || !contentWrapper) return;
+                  const btnGroup = toolbar.lastElementChild;
+                  if (!btnGroup) return;
+
+                  if (!btnGroup.querySelector('#atp-bill-group-btn')) {
+                      const btn = document.createElement('button');
+                      btn.id = 'atp-bill-group-btn';
+                      btn.type = 'button';
+                      btn.className = 'atp-bill-toggle-btn';
+                      btn.textContent = '📊 รวมทั้งรอบ (สายงาน+ราคา)';
+                      btn.onclick = async () => {
+                          const isActive = btn.classList.toggle('active');
+                          let groupedDiv = container.querySelector('#atp-billing-grouped-view');
+                          if (!groupedDiv) {
+                              groupedDiv = document.createElement('div');
+                              groupedDiv.id = 'atp-billing-grouped-view';
+                              groupedDiv.className = 'atp-grouped-billing';
+                              contentWrapper.parentNode.insertBefore(groupedDiv, contentWrapper.nextSibling);
+                          }
+                          if (isActive) {
+                              contentWrapper.style.display = 'none';
+                              groupedDiv.style.display = 'block';
+                              groupedDiv.innerHTML = '<div style="padding:2rem;text-align:center;color:#64748b;font-weight:700;">กำลังจัดกลุ่มยอดรวมทั้งรอบบิล...</div>';
+                              await refreshBannerCache(true);
+                              const isWageSlip = !!(container.querySelector('h2') && container.querySelector('h2').textContent.includes('ใบแจ้งยอดค่าจ้าง'));
+                              groupedDiv.innerHTML = buildGroupedBillingHtml(isWageSlip, getActiveDriverFromDom(), getActivePeriodFromDom());
+                          } else {
+                              contentWrapper.style.display = '';
+                              groupedDiv.style.display = 'none';
+                          }
+                      };
+                      btnGroup.insertBefore(btn, btnGroup.firstChild);
+                  } else {
+                      refreshActiveGroupedBillingIfOpen();
+                  }
+              }
+
+              async function syncAdminEntryPoints() {
                   if (!window.location.hash.includes('admin')) return;
                   ensureStyles();
 
@@ -1100,7 +1707,7 @@
                           btn.type = 'button';
                           btn.className = 'atp-header-btn';
                           btn.textContent = '⚡ ช่วยลงค่าเที่ยว';
-                          btn.onclick = openModal;
+                          btn.onclick = () => openModal('', 'single');
                           headerBar.appendChild(btn);
                       }
                   }
@@ -1116,15 +1723,20 @@
                           card.className = 'atp-settings-card';
                           card.innerHTML = `
                               <div style="flex:1;min-width:200px;">
-                                  <div style="font-size:0.92rem;font-weight:900;color:#4c1d95;margin-bottom:2px;">⚡ ช่วยลงค่าเที่ยวอัตโนมัติ (แบบใส่ราคา × จำนวนเที่ยว)</div>
+                                  <div style="font-size:0.92rem;font-weight:900;color:#4c1d95;margin-bottom:2px;">⚡ ช่วยลงค่าเที่ยวอัตโนมัติ (แบบใส่ราคา × จำนวนเที่ยว / วาง Excel)</div>
                                   <div style="font-size:0.75rem;color:#5b21b6;font-weight:600;">เหมาะกับสายงานที่ราคาต่างกันในเดือนเดียวกัน (เช่น 514: 3,332 × 3 เที่ยว, 3,219 × 2 เที่ยว) โดยไม่ต้องใส่วันที่</div>
                               </div>
                               <button type="button" class="atp-header-btn" style="padding:10px 16px;font-size:0.82rem;">เปิดช่วยลงค่าเที่ยว</button>
                           `;
-                          card.querySelector('button').onclick = openModal;
+                          card.querySelector('button').onclick = () => openModal('', 'single');
                           headerSection.parentNode.insertBefore(card, headerSection.nextSibling);
                       }
                   }
+
+                  // 3. Refresh cache and render unpriced banner + billing grouped toggle
+                  await refreshBannerCache(false);
+                  renderUnpricedBanner();
+                  syncBillingGroupedToggle();
               }
 
               setInterval(syncAdminEntryPoints, 900);
