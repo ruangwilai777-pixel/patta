@@ -2258,8 +2258,6 @@
                           const menuCard = helpRow && helpRow.parentNode;
                           if (menuCard && !menuCard.querySelector('#drv-sys-menu-row')) {
                               helpRow.style.borderBottom = '1px solid #f1f5f9';
-                              helpRow.style.cursor = 'pointer';
-                              helpRow.onclick = openDriverSysModal;
 
                               const row = document.createElement('div');
                               row.id = 'drv-sys-menu-row';
