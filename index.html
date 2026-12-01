@@ -2297,6 +2297,594 @@
 
               setInterval(syncDriverSystemEntry, 700);
           })();
+
+          // === iPhone-Style Web Notification Center (Submitted & Missing Today Alerts) ===
+          (function() {
+              const SUPABASE_URL = 'https://sofybjtkbjzxlunzysyg.supabase.co';
+              const SUPABASE_ANON_KEY = 'eyJhbGciOiJIUzI1NiIsInR5cCI6IkpXVCJ9.eyJpc3MiOiJzdXBhYmFzZSIsInJlZiI6InNvZnlianRrYmp6eGx1bnp5c3lnIiwicm9sZSI6ImFub24iLCJpYXQiOjE3Njc0NDk4NzEsImV4cCI6MjA4MzAyNTg3MX0.fQMLMUFppzIlCCum29RFKGakM9r96kdlYhl1V2oGZfk';
+              const EXPENSE_ROUTES = new Set(['ค่าน้ำมัน', 'ค่าซ่อมบำรุง', 'เบิกเงิน', 'เบิกถอน']);
+              const MONTHS_TH = ['มกราคม', 'กุมภาพันธ์', 'มีนาคม', 'เมษายน', 'พฤษภาคม', 'มิถุนายน', 'กรกฎาคม', 'สิงหาคม', 'กันยายน', 'ตุลาคม', 'พฤศจิกายน', 'ธันวาคม'];
+              const SEEN_KEY = 'patta_admin_seen_trip_ids';
+              const DISMISS_DRV_KEY = 'patta_drv_remind_dismissed_date';
+
+              const nState = {
+                  isOpen: false,
+                  loading: false,
+                  lastFetchAt: 0,
+                  todayStr: '',
+                  todayTrips: [],
+                  drivers: [],
+                  knownTripIds: null,
+                  unreadNewIds: new Set(),
+                  toastQueue: []
+              };
+
+              function esc(str) {
+                  return String(str == null ? '' : str)
+                      .replace(/&/g, '&amp;')
+                      .replace(/</g, '&lt;')
+                      .replace(/>/g, '&gt;')
+                      .replace(/"/g, '&quot;')
+                      .replace(/'/g, '&#39;');
+              }
+
+              function normalizeName(raw) {
+                  const cleaned = String(raw || '').trim().replace(/\s+/g, ' ');
+                  if (cleaned.includes('ภัทธา')) return 'นางสาว ภัทธา เรืองวิลัย';
+                  return cleaned;
+              }
+
+              function getTodayStr() {
+                  const d = new Date();
+                  const pad = (n) => String(n).padStart(2, '0');
+                  return `${d.getFullYear()}-${pad(d.getMonth() + 1)}-${pad(d.getDate())}`;
+              }
+
+              function formatThaiFullDate(dateStr) {
+                  const [y, m, d] = String(dateStr).split('-').map(Number);
+                  if (!y || !m || !d) return dateStr;
+                  return `${d} ${MONTHS_TH[m - 1] || ''} ${y + 543}`;
+              }
+
+              function loadSeenIds() {
+                  try {
+                      const raw = localStorage.getItem(SEEN_KEY);
+                      if (raw) {
+                          const parsed = JSON.parse(raw);
+                          if (parsed && parsed.date === getTodayStr() && Array.isArray(parsed.ids)) {
+                              return new Set(parsed.ids.map(String));
+                          }
+                      }
+                  } catch { /* ignore */ }
+                  return null;
+              }
+
+              function saveSeenIds(idsSet) {
+                  try {
+                      localStorage.setItem(SEEN_KEY, JSON.stringify({
+                          date: getTodayStr(),
+                          ids: Array.from(idsSet)
+                      }));
+                  } catch { /* ignore */ }
+              }
+
+              function ensureNotifStyles() {
+                  if (document.getElementById('patta-ios-notif-styles')) return;
+                  const s = document.createElement('style');
+                  s.id = 'patta-ios-notif-styles';
+                  s.textContent = `
+                      .ios-badge-dot {
+                          position: absolute;
+                          top: -5px;
+                          right: -5px;
+                          min-width: 19px;
+                          height: 19px;
+                          padding: 0 5px;
+                          border-radius: 999px;
+                          background: #ff3b30;
+                          color: #ffffff;
+                          border: 2px solid #ffffff;
+                          font-size: 11px;
+                          font-weight: 800;
+                          line-height: 15px;
+                          display: inline-flex;
+                          align-items: center;
+                          justify-content: center;
+                          box-shadow: 0 2px 6px rgba(255, 59, 48, 0.45);
+                          pointer-events: none;
+                          z-index: 5;
+                          box-sizing: border-box;
+                      }
+                      .ios-bell-subbtn {
+                          position: relative;
+                          width: 36px;
+                          height: 36px;
+                          border-radius: 10px;
+                          border: 1px solid #e2e8f0;
+                          background: #f8fafc;
+                          color: #0f172a;
+                          display: inline-flex;
+                          align-items: center;
+                          justify-content: center;
+                          cursor: pointer;
+                          font-size: 16px;
+                          flex-shrink: 0;
+                      }
+                      .ios-bell-subbtn:hover { background: #eff6ff; border-color: #cbd5e1; }
+                      .ios-notif-overlay {
+                          position: fixed;
+                          inset: 0;
+                          background: rgba(15, 23, 42, 0.5);
+                          backdrop-filter: blur(4px);
+                          z-index: 10060;
+                          display: flex;
+                          align-items: center;
+                          justify-content: center;
+                          padding: 14px;
+                          box-sizing: border-box;
+                      }
+                      .ios-notif-modal {
+                          background: #ffffff;
+                          width: 100%;
+                          max-width: 520px;
+                          max-height: 88vh;
+                          border-radius: 22px;
+                          box-shadow: 0 25px 50px rgba(15, 23, 42, 0.3);
+                          overflow: hidden;
+                          display: flex;
+                          flex-direction: column;
+                          color: #0f172a;
+                          font-family: inherit;
+                      }
+                      .ios-notif-head {
+                          padding: 15px 18px;
+                          background: #f8fafc;
+                          border-bottom: 1px solid #e2e8f0;
+                          display: flex;
+                          align-items: center;
+                          justify-content: space-between;
+                          gap: 10px;
+                      }
+                      .ios-notif-body {
+                          padding: 16px 18px;
+                          overflow-y: auto;
+                          display: flex;
+                          flex-direction: column;
+                          gap: 14px;
+                      }
+                      .ios-banner-toast {
+                          position: fixed;
+                          top: 14px;
+                          left: 50%;
+                          transform: translateX(-50%);
+                          z-index: 10070;
+                          background: rgba(15, 23, 42, 0.95);
+                          color: #ffffff;
+                          padding: 11px 16px;
+                          border-radius: 16px;
+                          box-shadow: 0 12px 30px rgba(15, 23, 42, 0.35);
+                          display: flex;
+                          align-items: center;
+                          gap: 10px;
+                          max-width: 92vw;
+                          font-size: 0.82rem;
+                          font-weight: 700;
+                          cursor: pointer;
+                          border: 1px solid rgba(255, 255, 255, 0.14);
+                      }
+                      .drv-missing-banner {
+                          margin: 10px 1rem 0 1rem;
+                          background: #ffffff;
+                          border: 1px solid #e2e8f0;
+                          border-left: 4px solid #ff3b30;
+                          border-radius: 14px;
+                          padding: 10px 14px;
+                          display: flex;
+                          align-items: center;
+                          justify-content: space-between;
+                          gap: 10px;
+                          box-shadow: 0 2px 8px rgba(15, 23, 42, 0.05);
+                      }
+                  `;
+                  document.head.appendChild(s);
+              }
+
+              async function sbGet(path) {
+                  const res = await fetch(`${SUPABASE_URL}/rest/v1/${path}`, {
+                      headers: {
+                          'apikey': SUPABASE_ANON_KEY,
+                          'Authorization': `Bearer ${SUPABASE_ANON_KEY}`
+                      }
+                  });
+                  if (!res.ok) throw new Error(`HTTP ${res.status}`);
+                  return await res.json();
+              }
+
+              function showIosToast(title, subtitle) {
+                  ensureNotifStyles();
+                  const old = document.getElementById('patta-ios-live-toast');
+                  if (old) old.remove();
+                  const el = document.createElement('div');
+                  el.id = 'patta-ios-live-toast';
+                  el.className = 'ios-banner-toast';
+                  el.innerHTML = `
+                      <span style="width:10px;height:10px;border-radius:50%;background:#ff3b30;flex-shrink:0;"></span>
+                      <div>
+                          <div style="font-weight:900;">${esc(title)}</div>
+                          <div style="font-size:0.74rem;color:#cbd5e1;">${esc(subtitle)}</div>
+                      </div>
+                  `;
+                  el.onclick = () => { el.remove(); openNotifModal(); };
+                  document.body.appendChild(el);
+                  setTimeout(() => { if (el.parentNode) el.remove(); }, 5500);
+              }
+
+              async function refreshNotifData(force = false) {
+                  if (nState.loading) return;
+                  if (!force && Date.now() - nState.lastFetchAt < 8000) return;
+                  nState.loading = true;
+                  try {
+                      const today = getTodayStr();
+                      nState.todayStr = today;
+                      const [tripsData, driversData] = await Promise.all([
+                          sbGet(`trips?select=id,date,driver_name,route,price,wage,fuel,maintenance,advance&date=eq.${today}&order=id.desc`),
+                          sbGet(`drivers?select=id,name,truck_plate&order=name.asc`).catch(() => [])
+                      ]);
+
+                      const cleanTrips = Array.isArray(tripsData) ? tripsData : [];
+                      nState.todayTrips = cleanTrips;
+                      nState.drivers = Array.isArray(driversData) ? driversData : [];
+
+                      // Track newly submitted trips for Admin live notification
+                      if (window.location.hash.includes('admin')) {
+                          let seenSet = loadSeenIds();
+                          if (!seenSet) {
+                              // First visit today: mark existing trips as seen so only new arrivals trigger unread,
+                              // OR keep current count clean
+                              seenSet = new Set(cleanTrips.map(t => String(t.id)));
+                              saveSeenIds(seenSet);
+                          }
+
+                          if (nState.knownTripIds !== null) {
+                              const brandNew = cleanTrips.filter(t => !nState.knownTripIds.has(String(t.id)));
+                              if (brandNew.length > 0) {
+                                  brandNew.forEach(t => nState.unreadNewIds.add(String(t.id)));
+                                  const first = brandNew[0];
+                                  showIosToast(
+                                      `🔔 ${normalizeName(first.driver_name) || 'คนขับ'} ลงงานใหม่`,
+                                      `สายงาน: ${first.route || '-'} (${brandNew.length} รายการใหม่)`
+                                  );
+                              }
+                          } else {
+                              cleanTrips.forEach(t => {
+                                  if (!seenSet.has(String(t.id))) nState.unreadNewIds.add(String(t.id));
+                              });
+                          }
+                          nState.knownTripIds = new Set(cleanTrips.map(t => String(t.id)));
+                      }
+
+                      nState.lastFetchAt = Date.now();
+                  } catch (err) {
+                      console.warn('Notif fetch warning:', err);
+                  } finally {
+                      nState.loading = false;
+                      updateBadgesAndBanner();
+                      if (nState.isOpen) renderNotifModal();
+                  }
+              }
+
+              function getAdminStatusSummary() {
+                  const activeDriverNames = new Set();
+                  nState.drivers.forEach(d => {
+                      const nm = normalizeName(d.name);
+                      if (nm) activeDriverNames.add(nm);
+                  });
+
+                  const submittedByDriver = new Map();
+                  nState.todayTrips.forEach(t => {
+                      const nm = normalizeName(t.driver_name);
+                      if (!nm) return;
+                      activeDriverNames.add(nm);
+                      if (!submittedByDriver.has(nm)) submittedByDriver.set(nm, []);
+                      submittedByDriver.get(nm).push(t);
+                  });
+
+                  const allDrivers = Array.from(activeDriverNames).sort((a, b) => a.localeCompare(b, 'th'));
+                  const submitted = [];
+                  const missing = [];
+                  allDrivers.forEach(nm => {
+                      const list = submittedByDriver.get(nm) || [];
+                      if (list.length > 0) submitted.push({ name: nm, trips: list });
+                      else missing.push(nm);
+                  });
+
+                  const badgeCount = nState.unreadNewIds.size + missing.length;
+                  return { submitted, missing, badgeCount };
+              }
+
+              function getCurrentDriverNameOnDriverPage() {
+                  const lsName = normalizeName(localStorage.getItem('lastDriverName') || '');
+                  if (lsName) return lsName;
+                  const h3 = document.querySelector('#root h3');
+                  if (h3 && h3.textContent.trim()) return normalizeName(h3.textContent.trim());
+                  return '';
+              }
+
+              function getDriverStatusSummary() {
+                  const driverName = getCurrentDriverNameOnDriverPage();
+                  if (!driverName) return { driverName: '', myTodayTrips: [], isMissing: false, badgeCount: 0 };
+                  const myTodayTrips = nState.todayTrips.filter(t => {
+                      const nm = normalizeName(t.driver_name).toLowerCase();
+                      const me = driverName.toLowerCase();
+                      return nm === me || nm.startsWith(me) || me.startsWith(nm);
+                  });
+                  const isMissing = myTodayTrips.length === 0;
+                  return {
+                      driverName,
+                      myTodayTrips,
+                      isMissing,
+                      badgeCount: isMissing ? 1 : 0
+                  };
+              }
+
+              function setButtonBadge(btn, count) {
+                  if (!btn) return;
+                  btn.style.position = 'relative';
+                  btn.style.overflow = 'visible';
+                  // Hide decorative static red dot built into the bundle
+                  Array.from(btn.children).forEach(ch => {
+                      if (!ch.classList.contains('ios-badge-dot') && ch.tagName === 'DIV') {
+                          ch.style.display = 'none';
+                      }
+                  });
+                  let badge = btn.querySelector('.ios-badge-dot');
+                  if (count > 0) {
+                      if (!badge) {
+                          badge = document.createElement('span');
+                          badge.className = 'ios-badge-dot';
+                          btn.appendChild(badge);
+                      }
+                      badge.textContent = count > 99 ? '99+' : String(count);
+                  } else if (badge) {
+                      badge.remove();
+                  }
+              }
+
+              function updateBadgesAndBanner() {
+                  ensureNotifStyles();
+                  const isAdmin = window.location.hash.includes('admin');
+
+                  if (isAdmin) {
+                      const drvBanner = document.getElementById('patta-drv-missing-banner');
+                      if (drvBanner) drvBanner.remove();
+
+                      const { badgeCount } = getAdminStatusSummary();
+
+                      // 1) Admin Menu header Bell button (has a Bell SVG + static red dot div)
+                      const menuBellBtns = Array.from(document.querySelectorAll('#root header button.nav-btn-ios'));
+                      const menuBell = menuBellBtns.find(b => b.querySelector('div[style*="border-radius: 50%"]') || b.querySelector('div[style*="border-radius:50%"]') || menuBellBtns.indexOf(b) === 1);
+                      if (menuBell) {
+                          setButtonBadge(menuBell, badgeCount);
+                          if (!menuBell.dataset.iosNotifBound) {
+                              menuBell.dataset.iosNotifBound = '1';
+                              menuBell.onclick = (e) => { e.stopPropagation(); openNotifModal(); };
+                          }
+                      }
+
+                      // 2) Admin Sub-pages ("ADMIN PANEL" bar) Bell button next to ⚡ ช่วยลงค่าเที่ยว
+                      const divs = Array.from(document.querySelectorAll('#root div'));
+                      const adminLabel = divs.find(el => el.children.length === 0 && el.textContent.trim() === 'ADMIN PANEL');
+                      if (adminLabel && adminLabel.parentNode && adminLabel.parentNode.parentNode) {
+                          const headerBar = adminLabel.parentNode.parentNode;
+                          let subBell = headerBar.querySelector('#ios-admin-sub-bell');
+                          if (!subBell) {
+                              subBell = document.createElement('button');
+                              subBell.id = 'ios-admin-sub-bell';
+                              subBell.type = 'button';
+                              subBell.className = 'ios-bell-subbtn';
+                              subBell.title = 'การแจ้งเตือนส่งงานวันนี้';
+                              subBell.textContent = '🔔';
+                              subBell.onclick = openNotifModal;
+                              const atpBtn = headerBar.querySelector('#atp-open-header-btn');
+                              if (atpBtn) headerBar.insertBefore(subBell, atpBtn);
+                              else headerBar.appendChild(subBell);
+                          }
+                          setButtonBadge(subBell, badgeCount);
+                      }
+                  } else {
+                      // Driver Page
+                      const { driverName, isMissing, badgeCount } = getDriverStatusSummary();
+                      const headerBox = document.querySelector('#root .dashboard-header-premium');
+                      if (headerBox) {
+                          const topBtns = Array.from(headerBox.querySelectorAll(':scope > div:first-child button'));
+                          const bellBtn = topBtns[1] || topBtns.find(b => b.querySelector('div[style*="50%"]'));
+                          if (bellBtn) {
+                              setButtonBadge(bellBtn, badgeCount);
+                              if (!bellBtn.dataset.iosNotifBound) {
+                                  bellBtn.dataset.iosNotifBound = '1';
+                                  bellBtn.onclick = (e) => { e.stopPropagation(); openNotifModal(); };
+                              }
+                          }
+
+                          // Dismissible reminder banner on Driver Home if today's trip is missing
+                          const dismissedDate = localStorage.getItem(DISMISS_DRV_KEY);
+                          const existingBanner = document.getElementById('patta-drv-missing-banner');
+                          if (driverName && isMissing && nState.lastFetchAt > 0 && dismissedDate !== nState.todayStr) {
+                              if (!existingBanner) {
+                                  const banner = document.createElement('div');
+                                  banner.id = 'patta-drv-missing-banner';
+                                  banner.className = 'drv-missing-banner';
+                                  banner.innerHTML = `
+                                      <div style="flex:1;">
+                                          <div style="font-size:0.84rem;font-weight:900;color:#0f172a;display:flex;align-items:center;gap:6px;">
+                                              <span style="width:9px;height:9px;border-radius:50%;background:#ff3b30;display:inline-block;"></span>
+                                              วันนี้ยังไม่ได้ลงงาน (${esc(formatThaiFullDate(nState.todayStr))})
+                                          </div>
+                                          <div style="font-size:0.74rem;color:#64748b;font-weight:600;">หากวิ่งงานแล้ว กดปุ่ม + ด้านล่างเพื่อบันทึกงานได้เลยครับ</div>
+                                      </div>
+                                      <button type="button" id="patta-drv-dismiss-btn" style="border:none;background:#f1f5f9;color:#475569;border-radius:8px;padding:5px 9px;font-size:0.72rem;font-weight:800;cursor:pointer;">ซ่อนวันนี้</button>
+                                  `;
+                                  headerBox.parentNode.insertBefore(banner, headerBox.nextSibling);
+                                  document.getElementById('patta-drv-dismiss-btn').onclick = () => {
+                                      localStorage.setItem(DISMISS_DRV_KEY, nState.todayStr);
+                                      banner.remove();
+                                  };
+                              }
+                          } else if (existingBanner && (!isMissing || !driverName)) {
+                              existingBanner.remove();
+                          }
+                      }
+                  }
+              }
+
+              function markAllAdminRead() {
+                  const seenSet = loadSeenIds() || new Set();
+                  nState.todayTrips.forEach(t => seenSet.add(String(t.id)));
+                  saveSeenIds(seenSet);
+                  nState.unreadNewIds.clear();
+                  updateBadgesAndBanner();
+                  renderNotifModal();
+              }
+
+              function openNotifModal() {
+                  nState.isOpen = true;
+                  renderNotifModal();
+                  refreshNotifData(true);
+              }
+
+              function closeNotifModal() {
+                  nState.isOpen = false;
+                  renderNotifModal();
+              }
+
+              function renderNotifModal() {
+                  ensureNotifStyles();
+                  let overlay = document.getElementById('patta-ios-notif-overlay');
+                  if (!nState.isOpen) {
+                      if (overlay) overlay.remove();
+                      return;
+                  }
+                  if (!overlay) {
+                      overlay = document.createElement('div');
+                      overlay.id = 'patta-ios-notif-overlay';
+                      overlay.className = 'ios-notif-overlay';
+                      overlay.addEventListener('click', (e) => {
+                          if (e.target === overlay) closeNotifModal();
+                      });
+                      document.body.appendChild(overlay);
+                  }
+
+                  const isAdmin = window.location.hash.includes('admin');
+                  const dateLabel = formatThaiFullDate(nState.todayStr || getTodayStr());
+
+                  if (isAdmin) {
+                      const { submitted, missing } = getAdminStatusSummary();
+                      const unreadCount = nState.unreadNewIds.size;
+
+                      overlay.innerHTML = `
+                          <div class="ios-notif-modal" role="dialog" aria-modal="true">
+                              <div class="ios-notif-head">
+                                  <div>
+                                      <div style="font-size:1rem;font-weight:900;color:#0f172a;">🔔 แจ้งเตือนการลงงานวันนี้</div>
+                                      <div style="font-size:0.74rem;color:#64748b;font-weight:700;">ประจำวันที่ ${esc(dateLabel)}</div>
+                                  </div>
+                                  <button type="button" id="ios-notif-close" style="border:none;background:#e2e8f0;color:#334155;width:30px;height:30px;border-radius:8px;font-weight:900;cursor:pointer;">✕</button>
+                              </div>
+                              <div class="ios-notif-body">
+                                  <div style="background:#ffffff;border:1px solid #e2e8f0;border-left:4px solid ${missing.length > 0 ? '#ff3b30' : '#059669'};border-radius:14px;padding:12px 14px;">
+                                      <div style="font-size:0.84rem;font-weight:900;color:#0f172a;margin-bottom:8px;">
+                                          ${missing.length > 0 ? `🔴 ยังไม่ได้ลงงานวันนี้ (${missing.length} คน)` : '✅ คนขับลงงานวันนี้ครบทุกคนแล้ว'}
+                                      </div>
+                                      ${missing.length > 0 ? `
+                                          <div style="display:flex;flex-wrap:wrap;gap:6px;">
+                                              ${missing.map(nm => `<span style="background:#fef2f2;color:#b91c1c;border:1px solid #fecaca;padding:4px 10px;border-radius:8px;font-size:0.78rem;font-weight:800;">• ${esc(nm)}</span>`).join('')}
+                                          </div>
+                                      ` : `<div style="font-size:0.76rem;color:#059669;font-weight:700;">ทุกคนมีรายการบันทึกในระบบวันนี้เรียบร้อย</div>`}
+                                  </div>
+
+                                  <div style="background:#f8fafc;border:1px solid #e2e8f0;border-radius:14px;padding:12px 14px;">
+                                      <div style="display:flex;justify-content:space-between;align-items:center;margin-bottom:8px;gap:8px;flex-wrap:wrap;">
+                                          <span style="font-size:0.84rem;font-weight:900;color:#0f172a;">🟢 ลงงานวันนี้แล้ว (${submitted.length} คน • ${nState.todayTrips.length} รายการ)</span>
+                                          ${unreadCount > 0 ? `<button type="button" id="ios-mark-read-btn" style="border:1px solid #cbd5e1;background:#fff;color:#0f172a;border-radius:8px;padding:4px 10px;font-size:0.72rem;font-weight:800;cursor:pointer;">รับทราบทั้งหมด (${unreadCount})</button>` : ''}
+                                      </div>
+                                      ${nState.todayTrips.length === 0
+                                          ? `<div style="padding:12px;text-align:center;color:#94a3b8;font-size:0.8rem;font-weight:700;">ยังไม่มีรายการลงงานวันนี้</div>`
+                                          : `<div style="display:flex;flex-direction:column;gap:6px;max-height:240px;overflow-y:auto;">
+                                              ${nState.todayTrips.map(t => {
+                                                  const isNew = nState.unreadNewIds.has(String(t.id));
+                                                  const routeLabel = (t.route || '-').trim();
+                                                  return `
+                                                      <div style="background:#fff;border:1px solid ${isNew ? '#fca5a5' : '#e2e8f0'};border-radius:10px;padding:8px 10px;display:flex;justify-content:space-between;align-items:center;gap:8px;">
+                                                          <div>
+                                                              <div style="font-size:0.82rem;font-weight:800;color:#0f172a;display:flex;align-items:center;gap:6px;">
+                                                                  ${isNew ? '<span style="width:7px;height:7px;border-radius:50%;background:#ff3b30;display:inline-block;"></span>' : ''}
+                                                                  ${esc(normalizeName(t.driver_name) || 'ไม่ระบุชื่อ')}
+                                                              </div>
+                                                              <div style="font-size:0.74rem;color:#475569;font-weight:600;">สายงาน: ${esc(routeLabel)}</div>
+                                                          </div>
+                                                          <div style="text-align:right;font-size:0.78rem;font-weight:800;color:${EXPENSE_ROUTES.has(routeLabel) ? '#b45309' : '#059669'};">
+                                                              ${EXPENSE_ROUTES.has(routeLabel) ? 'ค่าใช้จ่าย/เบิก' : `ค่าจ้าง ฿${Math.round(parseFloat(t.wage) || 0).toLocaleString('th-TH')}`}
+                                                          </div>
+                                                      </div>
+                                                  `;
+                                              }).join('')}
+                                          </div>`
+                                      }
+                                  </div>
+                              </div>
+                          </div>
+                      `;
+
+                      document.getElementById('ios-notif-close').onclick = closeNotifModal;
+                      const markBtn = document.getElementById('ios-mark-read-btn');
+                      if (markBtn) markBtn.onclick = markAllAdminRead;
+                  } else {
+                      const { driverName, myTodayTrips, isMissing } = getDriverStatusSummary();
+                      overlay.innerHTML = `
+                          <div class="ios-notif-modal" role="dialog" aria-modal="true">
+                              <div class="ios-notif-head">
+                                  <div>
+                                      <div style="font-size:1rem;font-weight:900;color:#0f172a;">🔔 แจ้งเตือนการลงงานของฉัน</div>
+                                      <div style="font-size:0.74rem;color:#64748b;font-weight:700;">${esc(driverName || 'คนขับ')} • ${esc(dateLabel)}</div>
+                                  </div>
+                                  <button type="button" id="ios-notif-close" style="border:none;background:#e2e8f0;color:#334155;width:30px;height:30px;border-radius:8px;font-weight:900;cursor:pointer;">✕</button>
+                              </div>
+                              <div class="ios-notif-body">
+                                  <div style="background:#ffffff;border:1px solid #e2e8f0;border-left:4px solid ${isMissing ? '#ff3b30' : '#059669'};border-radius:14px;padding:12px 14px;">
+                                      <div style="font-size:0.9rem;font-weight:900;color:#0f172a;margin-bottom:4px;">
+                                          ${isMissing ? '🔴 วันนี้คุณยังไม่ได้ลงงาน' : `✅ วันนี้คุณลงงานแล้ว (${myTodayTrips.length} รายการ)`}
+                                      </div>
+                                      <div style="font-size:0.78rem;color:#475569;font-weight:600;">
+                                          ${isMissing ? 'กรุณากดปุ่ม + (ลงงาน) เพื่อบันทึกเที่ยววิ่งของวันนี้ครับ' : 'ระบบได้รับข้อมูลการลงงานของวันนี้เรียบร้อยแล้ว'}
+                                      </div>
+                                  </div>
+
+                                  ${myTodayTrips.length > 0 ? `
+                                      <div style="background:#f8fafc;border:1px solid #e2e8f0;border-radius:14px;padding:12px 14px;">
+                                          <div style="font-size:0.82rem;font-weight:900;color:#0f172a;margin-bottom:8px;">รายการที่ลงวันนี้</div>
+                                          <div style="display:flex;flex-direction:column;gap:6px;">
+                                              ${myTodayTrips.map(t => `
+                                                  <div style="background:#fff;border:1px solid #e2e8f0;border-radius:10px;padding:8px 10px;display:flex;justify-content:space-between;align-items:center;">
+                                                      <span style="font-size:0.82rem;font-weight:800;color:#0f172a;">${esc(t.route || '-')}</span>
+                                                      <span style="font-size:0.78rem;font-weight:800;color:#059669;">ค่าจ้าง ฿${Math.round(parseFloat(t.wage) || 0).toLocaleString('th-TH')}</span>
+                                                  </div>
+                                              `).join('')}
+                                          </div>
+                                      </div>
+                                  ` : ''}
+                              </div>
+                          </div>
+                      `;
+                      document.getElementById('ios-notif-close').onclick = closeNotifModal;
+                  }
+              }
+
+              setInterval(() => {
+                  refreshNotifData(false);
+                  updateBadgesAndBanner();
+              }, 1200);
+              setTimeout(() => refreshNotifData(true), 500);
+          })();
       });
     </script>
     
