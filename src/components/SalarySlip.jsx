@@ -9,7 +9,7 @@ const SalarySlip = ({ driverName, trips, onClose, period, cnDeduction = 0 }) => 
     const slipRef = React.useRef(null);
     const [isDownloading, setIsDownloading] = React.useState(false);
     const [capturedImg, setCapturedImg] = React.useState(null);
-    const [zoom, setZoom] = React.useState(1.0);
+    const zoom = 1.0;
 
     // Safety Parser
     const p = (val) => parseFloat(val) || 0;

@@ -1,13 +1,14 @@
 import React from 'react';
 
-const DriverTripLog = ({ trips, currentMonth, currentYear, driverName, isDriverCopy = false }) => {
-    const [zoom, setZoom] = React.useState(1.0);
-    const monthNames = [
-        'ม.ค.', 'ก.พ.', 'มี.ค.', 'เม.ย.', 'พ.ค.', 'มิ.ย.',
-        'ก.ค.', 'ส.ค.', 'ก.ย.', 'ต.ค.', 'พ.ย.', 'ธ.ค.'
-    ];
+const MONTH_NAMES = [
+    'ม.ค.', 'ก.พ.', 'มี.ค.', 'เม.ย.', 'พ.ค.', 'มิ.ย.',
+    'ก.ค.', 'ส.ค.', 'ก.ย.', 'ต.ค.', 'พ.ย.', 'ธ.ค.'
+];
 
-    const dayNames = ['อา', 'จ', 'อ', 'พ', 'พฤ', 'ศ', 'ส'];
+const DAY_NAMES = ['อา', 'จ', 'อ', 'พ', 'พฤ', 'ศ', 'ส'];
+
+const DriverTripLog = ({ trips, currentMonth, currentYear, driverName, isDriverCopy = false }) => {
+    const zoom = 1.0;
 
     const logData = React.useMemo(() => {
         const startDate = new Date(currentYear, currentMonth - 1, 20);
@@ -27,8 +28,8 @@ const DriverTripLog = ({ trips, currentMonth, currentYear, driverName, isDriverC
                 date: new Date(curr),
                 dateStr,
                 dayNum: curr.getDate(),
-                dayLabel: dayNames[curr.getDay()],
-                monthLabel: monthNames[curr.getMonth()],
+                dayLabel: DAY_NAMES[curr.getDay()],
+                monthLabel: MONTH_NAMES[curr.getMonth()],
                 trips: dayTrips
             });
             curr.setDate(curr.getDate() + 1);
@@ -83,7 +84,7 @@ const DriverTripLog = ({ trips, currentMonth, currentYear, driverName, isDriverC
                         </tr>
                     </thead>
                     <tbody>
-                        {data.map((day, idx) => {
+                        {data.map((day) => {
                             return (
                                 <React.Fragment key={day.dateStr}>
                                     {day.trips.length === 0 ? (
@@ -158,13 +159,13 @@ const DriverTripLog = ({ trips, currentMonth, currentYear, driverName, isDriverC
                     🗓️ ตารางลงงานรายวัน: {driverName}
                 </h2>
                 <div style={{ fontSize: '13px', fontWeight: '600', color: '#64748b', background: '#f1f5f9', padding: '4px 12px', borderRadius: '20px' }}>
-                    รอบประจำเดือน {monthNames[currMonthIdx]} {currentYear + 543}
+                    รอบประจำเดือน {MONTH_NAMES[currMonthIdx]} {currentYear + 543}
                 </div>
             </div>
 
             <div style={{ display: 'flex', gap: '20px', flexWrap: 'wrap', alignItems: 'flex-start', justifyContent: 'center' }}>
-                {part1.length > 0 && renderTable(part1, `ช่วงวันที่ 20 - ${part1[part1.length - 1]?.dayNum} ${monthNames[prevMonthIdx]}`)}
-                {part2.length > 0 && renderTable(part2, `ช่วงวันที่ 1 - 19 ${monthNames[currMonthIdx]}`)}
+                {part1.length > 0 && renderTable(part1, `ช่วงวันที่ 20 - ${part1[part1.length - 1]?.dayNum} ${MONTH_NAMES[prevMonthIdx]}`)}
+                {part2.length > 0 && renderTable(part2, `ช่วงวันที่ 1 - 19 ${MONTH_NAMES[currMonthIdx]}`)}
             </div>
 
             {/* GRAND TOTAL SUMMARY AT BOTTOM */}

@@ -62,7 +62,7 @@ const RatioBar = ({ label, value, max, color, icon: Icon }) => {
     );
 };
 
-const SystemOverview = ({ trips = [], stats = {}, currentMonth, currentYear, onMonthChange, cnDeductions = {} }) => {
+const SystemOverview = ({ trips = [], stats = {}, currentMonth, currentYear, onMonthChange }) => {
 
     // Driver performance aggregation
     const driverStats = useMemo(() => {

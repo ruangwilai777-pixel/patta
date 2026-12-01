@@ -8,12 +8,11 @@
   },
   "scripts": {
     "dev": "vite --host",
-    "build": "mkdir -p dist && cp -r public/* dist/ && cp index.html dist/ && cp -r assets dist/",
+    "build": "mkdir -p dist && cp -r assets dist/ && cp -r public/* dist/ && cp index.html dist/ && cp vercel.json dist/",
     "lint": "eslint .",
     "preview": "vite preview"
   },
   "dependencies": {
-    "@google/generative-ai": "^0.24.1",
     "@supabase/supabase-js": "^2.89.0",
     "html2canvas": "^1.4.1",
     "lucide-react": "^0.562.0",

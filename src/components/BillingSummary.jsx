@@ -1,18 +1,19 @@
 import React from 'react';
 import { X, Printer, ShoppingBasket, Truck, ReceiptText } from 'lucide-react';
 
+const MONTH_NAMES = [
+    'มกราคม', 'กุมภาพันธ์', 'มีนาคม', 'เมษายน', 'พฤษภาคม', 'มิถุนายน',
+    'กรกฎาคม', 'สิงหาคม', 'กันยายน', 'ตุลาคม', 'พฤศจิกายน', 'ธันวาคม'
+];
+
 const BillingSummary = ({ trips, currentMonth, currentYear, driverName = "นางสาว ภัทธา เรืองวิลัย", address = "เลขที่ 246 หมู่ 6 ต.เวียงตาล อ.ห้างฉัตร ลำปาง 52190", isDriverCopy = false, cnDeduction = 0 }) => {
-    const [zoom, setZoom] = React.useState(1.0);
-    const monthNames = [
-        'มกราคม', 'กุมภาพันธ์', 'มีนาคม', 'เมษายน', 'พฤษภาคม', 'มิถุนายน',
-        'กรกฎาคม', 'สิงหาคม', 'กันยายน', 'ตุลาคม', 'พฤศจิกายน', 'ธันวาคม'
-    ];
+    const zoom = 1.0;
 
     // Calculate display range: 20th of prev month to 19th of current
     const rangeDisplay = React.useMemo(() => {
         const prevMonth = (currentMonth - 1 + 12) % 12;
-        return `20 ${monthNames[prevMonth]} - 19 ${monthNames[currentMonth]} ${currentYear}`;
-    }, [currentMonth, currentYear, monthNames]);
+        return `20 ${MONTH_NAMES[prevMonth]} - 19 ${MONTH_NAMES[currentMonth]} ${currentYear}`;
+    }, [currentMonth, currentYear]);
 
     // Group trips by Route and Price (Separate Delivery Fee/Wage and Basket Fee/Share rows)
     const groupedData = React.useMemo(() => {
@@ -78,7 +79,7 @@ const BillingSummary = ({ trips, currentMonth, currentYear, driverName = "นา
 
             trips.forEach(trip => {
                 if (!trip.date) return;
-                const [y, m, d] = trip.date.split('-');
+                const [y, m] = trip.date.split('-');
 
                 const deliveryVal = parseFloat(trip.wage || 0);
                 const deliveryLabel = 'ค่าจ้าง';

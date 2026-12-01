@@ -2,6 +2,12 @@ import { useState, useEffect, useMemo, useCallback } from 'react';
 import { supabase } from '../utils/supabaseClient';
 import { getLocalDate } from '../utils/dateUtils';
 
+const normalizeDriverName = (rawName) => {
+    const cleaned = (rawName || '').trim().replace(/\s+/g, ' ');
+    if (cleaned.includes('ภัทธา')) return 'นางสาว ภัทธา เรืองวิลัย';
+    return cleaned;
+};
+
 // Helper: Normalize Trip Data (Moved outside to be stable)
 const normalizeTrip = (t) => {
     if (!t) return null;
@@ -50,11 +56,6 @@ const normalizeTrip = (t) => {
         maintenance_bill_url: t.maintenance_bill_url || t.maintenance_url || t.maintenanceUrl || null,
         basket_bill_url: t.basket_bill_url || t.basket_url || t.basketUrl || null
     };
-};
-
-// Helper: Enrich Trips (Moved outside)
-const enrichTripsWithPresets = (tripsInput) => {
-    return tripsInput.map(t => ({ ...t }));
 };
 
 export const useTrips = () => {
@@ -136,29 +137,29 @@ export const useTrips = () => {
 
         for (const suffix of suffixes) {
             try {
-                const query = supabase.from('route_presets').select('*');
-                const { data, error } = await query.ilike('route', `%${suffix}`);
+                const escapedSuffix = suffix.replace(/_/g, '\\_');
+                let { data, error } = await supabase
+                    .from('route_presets')
+                    .select('*')
+                    .ilike('route', `%${escapedSuffix}`);
 
                 if (error) {
-                    const queryFallback = supabase.from('route_presets').select('*');
-                    const { data: dataF, error: errorF } = await queryFallback.ilike('route_name', `%${suffix}`);
-                    if (errorF) {
-                        console.warn(`Preset fetch error:`, errorF.message);
+                    const fallback = await supabase
+                        .from('route_presets')
+                        .select('*')
+                        .ilike('route_name', `%${escapedSuffix}`);
+                    if (fallback.error) {
+                        console.warn(`Preset fetch error:`, fallback.error.message);
                         continue;
                     }
-                    if (dataF && dataF.length > 0) {
-                        dataF.forEach(p => {
-                            const rName = p.route_name || p.name || p.route || 'Unknown';
-                            const cleanName = rName.replace(suffix, '').trim();
-                            if (!finalPresets[cleanName]) {
-                                finalPresets[cleanName] = { price: p.price, wage: p.wage };
-                            }
-                        });
-                    }
-                } else if (data && data.length > 0) {
+                    data = fallback.data;
+                }
+
+                if (data && data.length > 0) {
                     data.forEach(p => {
                         const rName = p.route_name || p.name || p.route || 'Unknown';
-                        const cleanName = rName.replace(suffix, '').trim();
+                        if (!rName.endsWith(suffix)) return;
+                        const cleanName = rName.slice(0, -suffix.length).trim();
                         if (!finalPresets[cleanName]) {
                             finalPresets[cleanName] = { price: p.price, wage: p.wage };
                         }
@@ -233,7 +234,7 @@ export const useTrips = () => {
         }
     };
 
-    const checkAndCleanupOldImages = async (force = false) => {
+    const checkAndCleanupOldImages = async () => {
         if (!isSupabaseReady) return { success: false };
         try {
             const now = new Date();
@@ -249,6 +250,29 @@ export const useTrips = () => {
 
             const targets = (data || []).filter(t => t.fuel_bill_url || t.maintenance_bill_url || t.basket_bill_url);
             if (targets.length === 0) return { success: true, count: 0 };
+
+            const extractPath = (url, bucket) => {
+                if (!url) return null;
+                const marker = `/object/public/${bucket}/`;
+                const idx = url.indexOf(marker);
+                return idx !== -1 ? decodeURIComponent(url.slice(idx + marker.length).split('?')[0]) : null;
+            };
+
+            const buckets = [
+                ['fuel_bills', 'fuel_bill_url'],
+                ['maintenance_bills', 'maintenance_bill_url'],
+                ['basket_bills', 'basket_bill_url']
+            ];
+
+            for (const [bucket, field] of buckets) {
+                const paths = targets.map(t => extractPath(t[field], bucket)).filter(Boolean);
+                if (paths.length > 0) {
+                    const { error: storageError } = await supabase.storage.from(bucket).remove(paths);
+                    if (storageError) {
+                        console.warn(`Storage cleanup warning (${bucket}):`, storageError.message);
+                    }
+                }
+            }
 
             const targetIds = targets.map(t => t.id);
 
@@ -294,8 +318,9 @@ export const useTrips = () => {
 
         const driverGroups = {};
         tripsData.forEach(t => {
-            if (!driverGroups[t.driverName]) driverGroups[t.driverName] = [];
-            driverGroups[t.driverName].push(t);
+            const key = normalizeDriverName(t.driverName);
+            if (!driverGroups[key]) driverGroups[key] = [];
+            driverGroups[key].push(t);
         });
 
         let totalNetPay = 0;
@@ -320,7 +345,9 @@ export const useTrips = () => {
         const channel = supabase.channel('realtime-trips')
             .on('postgres_changes', { event: '*', schema: 'public', table: 'trips' }, (payload) => {
                 if (payload.eventType === 'INSERT') {
-                    setTrips(prev => [normalizeTrip(payload.new), ...prev].filter(Boolean));
+                    const inserted = normalizeTrip(payload.new);
+                    if (!inserted) return;
+                    setTrips(prev => (prev.some(t => t.id === inserted.id) ? prev : [inserted, ...prev]));
                 } else if (payload.eventType === 'DELETE') {
                     setTrips(prev => prev.filter(t => t.id !== payload.old.id));
                 } else if (payload.eventType === 'UPDATE') {
@@ -469,7 +496,7 @@ export const useTrips = () => {
             if (data?.[0]) {
                 const newTrip = normalizeTrip(data[0]);
                 setTrips(prev => {
-                    const next = [newTrip, ...prev];
+                    const next = prev.some(t => t.id === newTrip.id) ? prev : [newTrip, ...prev];
                     localStorage.setItem('trips', JSON.stringify(next));
                     return next;
                 });
@@ -488,8 +515,19 @@ export const useTrips = () => {
     };
 
     const deleteTrip = async (id) => {
-        if (isSupabaseReady) await supabase.from('trips').delete().eq('id', id);
-        setTrips(prev => prev.filter(t => t.id !== id));
+        if (isSupabaseReady) {
+            const { error } = await supabase.from('trips').delete().eq('id', id);
+            if (error) {
+                console.error('Delete trip error:', error);
+                return { success: false, error };
+            }
+        }
+        setTrips(prev => {
+            const next = prev.filter(t => t.id !== id);
+            localStorage.setItem('trips', JSON.stringify(next));
+            return next;
+        });
+        return { success: true };
     };
 
     const updateTrip = async (id, updatedData) => {

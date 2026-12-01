@@ -8,6 +8,7 @@ const RouteManagement = ({ routePresets: globalPresets, onSave, onDelete, curren
     // Independent month state for management
     const [manageMonth, setManageMonth] = useState(initialMonth);
     const [manageYear, setManageYear] = useState(initialYear);
+    const [prevInitial, setPrevInitial] = useState({ month: initialMonth, year: initialYear });
 
     // Local presets state for the managed month
     const [localPresets, setLocalPresets] = useState({});
@@ -17,11 +18,12 @@ const RouteManagement = ({ routePresets: globalPresets, onSave, onDelete, curren
         'กรกฎาคม', 'สิงหาคม', 'กันยายน', 'ตุลาคม', 'พฤศจิกายน', 'ธันวาคม'
     ];
 
-    // Sync with parent when it changes significantly
-    useEffect(() => {
+    // Sync with parent when props change
+    if (prevInitial.month !== initialMonth || prevInitial.year !== initialYear) {
+        setPrevInitial({ month: initialMonth, year: initialYear });
         setManageMonth(initialMonth);
         setManageYear(initialYear);
-    }, [initialMonth, initialYear]);
+    }
 
     // Fetch presets when managed month changes
     useEffect(() => {

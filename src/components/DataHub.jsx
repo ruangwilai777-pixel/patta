@@ -12,7 +12,7 @@ const months = [
 const fmt = (n) => Math.round(n).toLocaleString('th-TH');
 
 /* ── KPI card ── */
-const KpiCard = ({ icon: Icon, label, value, color, sub }) => (
+const KpiCard = ({ icon: CardIcon, label, value, color, sub }) => (
     <div className="glass-card kpi-card-hover" style={{
         background: 'var(--glass-bg)',
         border: '1px solid var(--glass-border)',
@@ -28,7 +28,7 @@ const KpiCard = ({ icon: Icon, label, value, color, sub }) => (
         <div style={{ display: 'flex', alignItems: 'center', justifyContent: 'space-between' }}>
             <span style={{ fontSize: '0.68rem', fontWeight: 800, color: 'var(--text-dim)', textTransform: 'uppercase', letterSpacing: '1px' }}>{label}</span>
             <div style={{ width: 34, height: 34, borderRadius: 12, background: `${color}18`, display: 'flex', alignItems: 'center', justifyContent: 'center' }}>
-                <Icon size={16} color={color} />
+                <CardIcon size={16} color={color} />
             </div>
         </div>
         <div style={{ fontSize: '1.5rem', fontWeight: 900, color: 'var(--text-main)', letterSpacing: '-0.5px' }}>{value}</div>
@@ -36,10 +36,17 @@ const KpiCard = ({ icon: Icon, label, value, color, sub }) => (
     </div>
 );
 
+const formatThaiShortDate = (dateStr) => {
+    if (!dateStr) return '-';
+    const [y, m, d] = dateStr.split('-').map(Number);
+    if (!y || !m || !d) return dateStr;
+    return new Date(y, m - 1, d).toLocaleDateString('th-TH', { day: 'numeric', month: 'short' });
+};
+
 const DataHub = ({
     currentMonth, currentYear, trips, onMonthChange, onExport,
-    onSelectDate, onEditTrip, onDeleteTrip, cnDeductions, setCnDeductions,
-    onBulkUpdateRoutePrice, routePresets, stats = {}
+    onEditTrip, onDeleteTrip,
+    onBulkUpdateRoutePrice, routePresets
 }) => {
     /* ── Bulk Update Modal State ── */
     const [isBulkOpen, setIsBulkOpen] = useState(false);
@@ -54,78 +61,21 @@ const DataHub = ({
         setBulkYear(currentYear);
     }, [currentMonth, currentYear]);
 
-    /* ── Chronological Trips Sorting & Row Consolidation (Merged by Date + Driver) ── */
+    /* ── Chronological Trips Sorting (per trip, preserving exact DB IDs for safe edit/delete) ── */
     const sortedTrips = useMemo(() => {
-        const groups = {};
-        trips.forEach(t => {
-            const dateStr = t.date || '';
-            let driver = (t.driverName || t.driver_name || 'ไม่ระบุชื่อ').trim().replace(/\s+/g, ' ');
-            if (driver.includes('ภัทธา')) {
-                driver = 'นางสาว ภัทธา เรืองวิลัย';
-            }
-            const key = `${dateStr}_${driver}`;
-            if (!groups[key]) {
-                groups[key] = {
-                    id: t.id,
-                    ids: [t.id],
-                    date: dateStr,
+        return [...trips]
+            .map(t => {
+                let driver = (t.driverName || t.driver_name || 'ไม่ระบุชื่อ').trim().replace(/\s+/g, ' ');
+                if (driver.includes('ภัทธา')) {
+                    driver = 'นางสาว ภัทธา เรืองวิลัย';
+                }
+                return {
+                    ...t,
                     driverName: driver,
-                    routes: [],
-                    price: 0,
-                    fuel: 0,
-                    wage: 0,
-                    maintenance: 0,
-                    advance: 0,
-                    basket: 0,
-                    basketCount: 0,
-                    basketShare: 0,
-                    staffShare: 0,
-                    profit: 0,
-                    fuel_bill_urls: [],
-                    maintenance_bill_urls: [],
-                    basket_bill_urls: [],
-                    originalTrips: [t]
+                    route: (t.route && t.route.trim()) || '-',
                 };
-            } else {
-                groups[key].ids.push(t.id);
-                groups[key].originalTrips.push(t);
-            }
-
-            const g = groups[key];
-            if (t.route && t.route.trim()) {
-                g.routes.push(t.route.trim());
-            }
-            g.price += (t.price || 0);
-            g.fuel += (t.fuel || 0);
-            g.wage += (t.wage || 0);
-            g.maintenance += (t.maintenance || 0);
-            g.advance += (t.advance || t.staffShare || 0);
-            g.basket += (t.basket || 0);
-            g.basketCount += (t.basketCount || 0);
-            g.basketShare += (t.basketShare || 0);
-            g.staffShare += (t.staffShare || 0);
-
-            const fuelUrl = t.fuel_bill_url || t.fuel_url || t.fuelUrl;
-            if (fuelUrl) g.fuel_bill_urls.push(fuelUrl);
-            
-            const maintUrl = t.maintenance_bill_url || t.maintenance_url || t.maintenanceUrl;
-            if (maintUrl) g.maintenance_bill_urls.push(maintUrl);
-
-            const basketUrl = t.basket_bill_url || t.basket_url || t.basketUrl;
-            if (basketUrl) g.basket_bill_urls.push(basketUrl);
-        });
-
-        const merged = Object.values(groups).map(g => {
-            const uniqueRoutes = Array.from(new Set(g.routes)).filter(Boolean);
-            g.route = uniqueRoutes.length > 0 ? uniqueRoutes.join(', ') : '-';
-            g.profit = (g.price + g.basket) - (g.fuel + g.wage + g.basketShare);
-            g.fuel_bill_url = g.fuel_bill_urls[0] || null;
-            g.maintenance_bill_url = g.maintenance_bill_urls[0] || null;
-            g.basket_bill_url = g.basket_bill_urls[0] || null;
-            return g;
-        });
-
-        return merged.sort((a, b) => new Date(a.date) - new Date(b.date));
+            })
+            .sort((a, b) => (a.date || '').localeCompare(b.date || ''));
     }, [trips]);
 
     /* ── Route Performance stats ── */
@@ -151,12 +101,6 @@ const DataHub = ({
             return { route, price };
         });
     }, [routePresets, trips]);
-
-    const { 
-        totalRevenue=0, totalProfit=0, totalTrips=0, totalFuel=0, 
-        totalWage=0, totalMaintenance=0, totalBasketShare=0, 
-        totalStaffAdvance=0, totalBasket=0, totalPrice=0 
-    } = stats;
 
     const handleBulkSubmit = async (e) => {
         e.preventDefault();
@@ -311,7 +255,6 @@ const DataHub = ({
                                 <th style={{ padding: '12px 10px', fontWeight: '800', textAlign: 'right' }}>เบิกเงิน (-)</th>
                                 <th style={{ padding: '12px 10px', fontWeight: '800', textAlign: 'right' }}>รายได้ตะกร้า (+)</th>
                                 <th style={{ padding: '12px 10px', fontWeight: '800', textAlign: 'right' }}>ส่วนแบ่งตะกร้า (-)</th>
-                                <th style={{ padding: '12px 10px', fontWeight: '800', textAlign: 'right' }}>ยอดลูกน้อง (-)</th>
                                 <th style={{ padding: '12px 10px', fontWeight: '800', textAlign: 'right' }}>กำไรสุทธิ</th>
                                 <th style={{ padding: '12px 10px', fontWeight: '800' }}>จัดการ</th>
                             </tr>
@@ -319,7 +262,7 @@ const DataHub = ({
                         <tbody>
                             {sortedTrips.length === 0 ? (
                                 <tr>
-                                    <td colSpan="13" style={{ textAlign: 'center', padding: '3.5rem', color: '#64748b', fontWeight: 600 }}>
+                                    <td colSpan="12" style={{ textAlign: 'center', padding: '3.5rem', color: '#64748b', fontWeight: 600 }}>
                                         ยังไม่มีข้อมูลการวิ่งงานในรอบเดือนนี้...
                                     </td>
                                 </tr>
@@ -331,7 +274,7 @@ const DataHub = ({
                                     return (
                                         <tr key={trip.id} style={{ borderBottom: '1px solid var(--glass-border)', transition: 'background 0.2s' }} className="table-row-hover-dark">
                                             <td style={{ padding: '12px 10px', textAlign: 'left', color: '#e2e8f0', fontWeight: 700, whiteSpace: 'nowrap' }}>
-                                                {new Date(trip.date).toLocaleDateString('th-TH', { day: 'numeric', month: 'short' })}
+                                                {formatThaiShortDate(trip.date)}
                                             </td>
                                             <td style={{ padding: '12px 10px', textAlign: 'left', color: 'var(--text-main)', fontWeight: 700 }}>
                                                 {trip.driverName || trip.driver_name || '-'}
@@ -366,7 +309,7 @@ const DataHub = ({
                                                 </div>
                                             </td>
                                             <td style={{ padding: '12px 10px', fontWeight: 700, textAlign: 'right', color: '#fb923c' }}>
-                                                ฿{fmt(trip.advance || 0)}
+                                                ฿{fmt(trip.staffShare || 0)}
                                             </td>
                                             <td style={{ padding: '12px 10px', textAlign: 'right', color: '#34d399' }}>
                                                 <div style={{ display: 'flex', alignItems: 'center', justifyContent: 'flex-end', gap: 6 }}>
@@ -380,9 +323,6 @@ const DataHub = ({
                                             </td>
                                             <td style={{ padding: '12px 10px', fontWeight: 700, textAlign: 'right', color: '#fbbf24' }}>
                                                 ฿{fmt(trip.basketShare || 0)}
-                                            </td>
-                                            <td style={{ padding: '12px 10px', fontWeight: 700, textAlign: 'right', color: '#fb923c' }}>
-                                                ฿{fmt(trip.staffShare || 0)}
                                             </td>
                                             <td style={{ padding: '12px 10px', textAlign: 'right' }}>
                                                 <span style={{ 
@@ -399,7 +339,7 @@ const DataHub = ({
                                                     <button onClick={() => onEditTrip(trip)} className="ios-tap" style={{ background: 'var(--glass-border)', border: '1px solid var(--glass-border)', color: '#38bdf8', width: 28, height: 28, borderRadius: 8, display: 'flex', alignItems: 'center', justifyContent: 'center', cursor: 'pointer' }} title="แก้ไข">
                                                         <Edit2 size={13} />
                                                     </button>
-                                                    <button onClick={() => { if(window.confirm('ยืนยันที่จะลบข้อมูลรายการของวันนี้ทั้งหมดสำหรับคนขับคนนี้?')) { trip.ids.forEach(id => onDeleteTrip(id)); } }} className="ios-tap" style={{ background: 'var(--glass-border)', border: '1px solid var(--glass-border)', color: '#f43f5e', width: 28, height: 28, borderRadius: 8, display: 'flex', alignItems: 'center', justifyContent: 'center', cursor: 'pointer' }} title="ลบ">
+                                                    <button onClick={() => { if(window.confirm('ยืนยันที่จะลบรายการนี้?')) { onDeleteTrip(trip.id); } }} className="ios-tap" style={{ background: 'var(--glass-border)', border: '1px solid var(--glass-border)', color: '#f43f5e', width: 28, height: 28, borderRadius: 8, display: 'flex', alignItems: 'center', justifyContent: 'center', cursor: 'pointer' }} title="ลบ">
                                                         <Trash2 size={13} />
                                                     </button>
                                                 </div>

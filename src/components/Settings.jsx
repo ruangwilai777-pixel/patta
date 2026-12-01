@@ -77,10 +77,12 @@ const Settings = ({
         if (!routeForm.price) return alert('กรุณาระบุราคาค่าเที่ยว');
 
         setLoading(true);
+        const trimmedRoute = routeForm.route.trim();
+        const existingWage = localPresets[trimmedRoute]?.wage || 0;
         const result = await saveRoutePreset(
-            routeForm.route.trim(), 
+            trimmedRoute, 
             routeForm.price, 
-            0, 
+            existingWage, 
             manageMonth, 
             manageYear
         );
@@ -147,14 +149,16 @@ const Settings = ({
         }
     };
 
-    // Extract logged but unconfigured routes
+    // Extract logged but unconfigured routes (20th of prev month to 19th of manageMonth)
     const unconfiguredRoutes = useMemo(() => {
         if (!trips || trips.length === 0) return [];
-        const m = String(manageMonth + 1).padStart(2, '0');
-        const periodPrefix = `${manageYear}-${m}`;
-        const activeMonthTrips = trips.filter(t => t.date && t.date.startsWith(periodPrefix));
+        const start = new Date(manageYear, manageMonth - 1, 20);
+        const end = new Date(manageYear, manageMonth, 19);
+        const startStr = `${start.getFullYear()}-${String(start.getMonth() + 1).padStart(2, '0')}-20`;
+        const endStr = `${end.getFullYear()}-${String(end.getMonth() + 1).padStart(2, '0')}-19`;
+        const activeMonthTrips = trips.filter(t => t.date && t.date >= startStr && t.date <= endStr);
         const uniqueTripRoutes = [...new Set(activeMonthTrips.map(t => t.route?.trim()).filter(Boolean))];
-        return uniqueTripRoutes.filter(route => !localPresets[route] && !['ค่าซ่อมบำรุง', 'เบิกเงิน', 'เบิกถอน'].includes(route));
+        return uniqueTripRoutes.filter(route => !localPresets[route] && !['ค่าซ่อมบำรุง', 'เบิกเงิน', 'เบิกถอน', 'ค่าน้ำมัน'].includes(route));
     }, [trips, manageMonth, manageYear, localPresets]);
 
     // BASKET TIERS ACTIONS

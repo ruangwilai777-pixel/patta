@@ -111,13 +111,12 @@ const TripForm = ({ onAdd, onUpdate, uploadFile, routePresets, fetchPresets, ext
                 basketCount: editingTrip.basketCount || editingTrip.basket_count || '',
                 basketShare: editingTrip.basketShare || editingTrip.basket_share || ''
             });
-        } else if (externalDate) {
-            const nextDate = externalDate.value;
-            if (nextDate !== formData.date) {
-                setFormData(prev => ({ ...prev, date: nextDate }));
-            }
+        } else if (externalDate?.value) {
+            setFormData(prev => (
+                prev.date === externalDate.value ? prev : { ...prev, date: externalDate.value }
+            ));
         }
-    }, [editingTrip, externalDate, formData.date]);
+    }, [editingTrip, externalDate]);
 
     const handleDateShift = (days) => {
         const [y, m, d] = formData.date.split('-').map(Number);
@@ -135,14 +134,20 @@ const TripForm = ({ onAdd, onUpdate, uploadFile, routePresets, fetchPresets, ext
 
     const handleSubmit = async (e) => {
         e.preventDefault();
-        if (!formData.route) {
-            alert('กรุณากรอก "สายงาน" เป็นอย่างน้อยเพื่อบันทึก');
-            return;
+        let routeVal = formData.route ? formData.route.trim() : '';
+        if (!routeVal) {
+            if (parseFloat(formData.fuel) > 0) routeVal = 'ค่าน้ำมัน';
+            else if (parseFloat(formData.staffShare) > 0 || parseFloat(formData.advance) > 0) routeVal = 'เบิกเงิน';
+            else if (parseFloat(formData.maintenance) > 0) routeVal = 'ค่าซ่อมบำรุง';
+            else {
+                alert('กรุณากรอก "สายงาน" เป็นอย่างน้อยเพื่อบันทึก');
+                return;
+            }
         }
 
         setIsSaving(true);
         try {
-            const finalData = { ...formData };
+            const finalData = { ...formData, route: routeVal };
             if (!finalData.wage) {
                 finalData.wage = 0;
             }
@@ -150,20 +155,26 @@ const TripForm = ({ onAdd, onUpdate, uploadFile, routePresets, fetchPresets, ext
                 if (fuelFile) {
                     const url = await uploadFile(fuelFile, 'fuel_bills');
                     if (!url) alert('❌ อัพรูปน้ำมันไม่ผ่าน (ติดสิทธิ์ Policy หรือไม่มี Bucket)');
-                    else alert('✅ อัพโหลดรูปผ่าน (กำลังบันทึกลงฐานข้อมูล...)');
-                    finalData.fuel_bill_url = url;
+                    else {
+                        alert('✅ อัพโหลดรูปผ่าน (กำลังบันทึกลงฐานข้อมูล...)');
+                        finalData.fuel_bill_url = url;
+                    }
                 }
                 if (maintFile) {
                     const url = await uploadFile(maintFile, 'maintenance_bills');
                     if (!url) alert('❌ อัพรูปซ่อมไม่ผ่าน (ติดสิทธิ์ Policy หรือไม่มี Bucket)');
-                    else alert('✅ อัพโหลดรูปผ่าน (กำลังบันทึกลงฐานข้อมูล...)');
-                    finalData.maintenance_bill_url = url;
+                    else {
+                        alert('✅ อัพโหลดรูปผ่าน (กำลังบันทึกลงฐานข้อมูล...)');
+                        finalData.maintenance_bill_url = url;
+                    }
                 }
                 if (basketFile) {
                     const url = await uploadFile(basketFile, 'basket_bills');
                     if (!url) alert('❌ อัพรูปตะกร้าไม่ผ่าน (ติดสิทธิ์ Policy หรือไม่มี Bucket)');
-                    else alert('✅ อัพโหลดรูปผ่าน (กำลังบันทึกลงฐานข้อมูล...)');
-                    finalData.basket_bill_url = url;
+                    else {
+                        alert('✅ อัพโหลดรูปผ่าน (กำลังบันทึกลงฐานข้อมูล...)');
+                        finalData.basket_bill_url = url;
+                    }
                 }
             } else {
                 alert('⚠️ ระบบอัพโหลดไม่พร้อมใช้งาน (เช็ค Supabase Connection)');

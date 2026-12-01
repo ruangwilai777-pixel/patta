@@ -12,8 +12,8 @@ const FuelManagement = ({ fuelRefills, trips, addFuelRefill, deleteFuelRefill })
         notes: ''
     });
 
-    const refillsArray = Array.isArray(fuelRefills) ? fuelRefills : [];
-    const tripsArray = Array.isArray(trips) ? trips : [];
+    const refillsArray = useMemo(() => (Array.isArray(fuelRefills) ? fuelRefills : []), [fuelRefills]);
+    const tripsArray = useMemo(() => (Array.isArray(trips) ? trips : []), [trips]);
 
     const drivers = useMemo(() => {
         const dSet = new Set();

@@ -1,39 +1,7 @@
 import React from 'react';
-import { Truck, DollarSign, Fuel, Users, CreditCard, ShoppingCart, Settings, Wallet, Banknote, Undo2 } from 'lucide-react';
+import { Undo2 } from 'lucide-react';
 
-const StatCard = ({ title, value, icon: _Icon, color, subValue }) => {
-    const getColorClass = () => {
-        switch (color) {
-            case 'blue': return 'bg-blue-soft text-blue-deep';
-            case 'red': return 'bg-white text-danger-bold';
-            case 'orange': return 'bg-white text-warning-bold';
-            case 'purple': return 'bg-purple-soft text-purple-deep';
-            case 'green': return 'bg-green-soft text-green-deep';
-            default: return 'bg-white text-main-dark';
-        }
-    };
-
-    return (
-        <div className={`summary-card-mini ${getColorClass()} fade-in`}>
-            <div className="card-top">
-                <_Icon size={12} className="card-icon" />
-                <span className="card-title">{title}</span>
-            </div>
-            <div className="card-value">
-                {typeof value === 'number' ? `฿${Math.floor(value).toLocaleString()}` : value}
-                {subValue && <span className="sub-value"> {subValue}</span>}
-            </div>
-        </div>
-    );
-};
-
-const FleetDashboard = ({ stats, yearlyStats, isSupabaseReady, trips = [], currentMonth, currentYear, viewType, setViewType, children, isMaximized, hideStats = false }) => {
-    const currentStats = viewType === 'monthly' ? stats : yearlyStats;
-
-    const monthNames = [
-        'มกราคม', 'กุมภาพันธ์', 'มีนาคม', 'เมษายน', 'พฤษภาคม', 'มิถุนายน',
-        'กรกฎาคม', 'สิงหาคม', 'กันยายน', 'ตุลาคม', 'พฤศจิกายน', 'ธันวาคม'
-    ];
+const FleetDashboard = ({ currentYear, viewType, setViewType, children }) => {
 
     return (
         <div className="dashboard-container">

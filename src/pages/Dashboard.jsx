@@ -40,7 +40,7 @@ const Dashboard = () => {
         currentMonth, setCurrentMonth,
         currentYear, setCurrentYear,
         routePresets, cnDeductions, setCnDeductions,
-        saveRoutePreset, deletePreset, fetchPresets, fetchTrips,
+        saveRoutePreset, deletePreset, fetchPresets,
         isSupabaseReady, currentMonthTripsEnriched, uploadFile,
         bulkUpdateRoutePrice,
         basketTiers, saveBasketTier, deleteBasketTier, checkAndCleanupOldImages

@@ -1,6 +1,5 @@
-import React, { useState, useEffect, useMemo } from 'react';
+import React, { useState, useEffect } from 'react';
 import { useTrips } from '../hooks/useTrips';
-import { useFuel } from '../hooks/useFuel';
 import {
     Save,
     Truck,
@@ -36,7 +35,6 @@ const DriverEntry = () => {
     const tripHook = useTrips();
     const { addTrip, deleteTrip, updateTrip, routePresets, trips, fetchTrips, fetchPresets, loading, uploadFile } = tripHook;
     const cnDeductions = tripHook.cnDeductions || {};
-    const { fuelRefills } = useFuel();
     const [submitted, setSubmitted] = useState(false);
     const [editingId, setEditingId] = useState(null);
     const [showSlip, setShowSlip] = useState(false);
@@ -180,9 +178,15 @@ const DriverEntry = () => {
 
     const handleSubmit = async (e) => {
         e.preventDefault();
-        if (!formData.route) {
-            alert('กรุณากรอกสายงาน');
-            return;
+        let routeVal = formData.route ? formData.route.trim() : '';
+        if (!routeVal) {
+            if (parseFloat(formData.fuel) > 0) routeVal = 'ค่าน้ำมัน';
+            else if (parseFloat(formData.staffShare) > 0) routeVal = 'เบิกเงิน';
+            else if (parseFloat(formData.maintenance) > 0) routeVal = 'ค่าซ่อมบำรุง';
+            else {
+                alert('กรุณากรอกสายงาน');
+                return;
+            }
         }
 
         setIsUploading(true);
@@ -194,6 +198,7 @@ const DriverEntry = () => {
 
             const finalData = {
                 ...formData,
+                route: routeVal,
                 fuel_bill_url: fuelUrl,
                 maintenance_bill_url: maintenanceUrl,
                 basket_bill_url: basketUrl

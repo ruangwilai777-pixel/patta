@@ -4,18 +4,25 @@ import { X, Maximize2, Minimize2 } from 'lucide-react';
 import TripForm from './TripForm';
 
 const TripEditModal = ({ isOpen, onClose, ...formProps }) => {
-    const [isVisible, setIsVisible] = useState(false);
+    const [isVisible, setIsVisible] = useState(isOpen);
+
+    if (isOpen && !isVisible) {
+        setIsVisible(true);
+    }
 
     useEffect(() => {
         if (isOpen) {
-            setIsVisible(true);
             document.body.style.overflow = 'hidden';
-        } else {
+            return () => {
+                document.body.style.overflow = 'unset';
+            };
+        }
+        document.body.style.overflow = 'unset';
+        if (isVisible) {
             const timer = setTimeout(() => setIsVisible(false), 300);
-            document.body.style.overflow = 'unset';
             return () => clearTimeout(timer);
         }
-    }, [isOpen]);
+    }, [isOpen, isVisible]);
 
     if (!isVisible) return null;
 
